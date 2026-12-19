@@ -76,7 +76,7 @@ export interface Evidence {
 
 export type Decision =
   | { publish: true; outcome: 'approved'; reasons: [] }
-  | { publish: false; outcome: 'blocked' | 'failed' | 'rejected'; reasons: string[] };
+  | { publish: false; outcome: 'blocked' | 'out_of_scope' | 'failed' | 'rejected'; reasons: string[] };
 
 /** Gates only run when the cheaper evidence already points to a publishable branch. */
 export function gatesAreWorthRunning(e: Omit<Evidence, 'gates'>): boolean {
@@ -98,6 +98,14 @@ export function decide(e: Evidence): Decision {
       reasons.push(`agent declared blocked but created ${e.commitsAhead} commit(s); nothing will be published`);
     }
     return { publish: false, outcome: 'blocked', reasons };
+  }
+
+  if (e.declared === 'out_of_scope') {
+    const reasons = ['agent found that the request is not a code change in this repository'];
+    if (e.commitsAhead > 0) {
+      reasons.push(`agent declared out_of_scope but created ${e.commitsAhead} commit(s); nothing will be published`);
+    }
+    return { publish: false, outcome: 'out_of_scope', reasons };
   }
 
   const reasons: string[] = [];

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createAgentProbe, createAgentRunner } from './agent/runner.js';
+import { createTriageRunner } from './agent/triage.js';
 import type { ResolvedConfig } from './config.js';
 import { exec } from './exec.js';
 import { runCommands } from './gates.js';
@@ -63,6 +64,20 @@ export async function createDefaultDeps(config: ResolvedConfig): Promise<Pipelin
       home: config.isolateHome ? `${probeDir}.home` : undefined,
       probeTimeoutMs: config.agent.probeTimeoutMs,
     }),
+    ...(config.triage.enabled
+      ? {
+          triage: {
+            runner: createTriageRunner(isolation, {
+              command: config.agent.command,
+              args: config.triage.args,
+              timeoutMs: config.triage.timeoutMs,
+              remote: config.remote,
+              passEnv: agentSettings.passEnv,
+            }),
+            playbook: await readFile(config.triage.playbook, 'utf8'),
+          },
+        }
+      : {}),
     // The trusted setup runs on the untouched base, before the agent: on the host, with git transports.
     runSetup: (dir, { trusted, home }) =>
       runCommands(trusted ? host : isolation, config.setup, dir, {

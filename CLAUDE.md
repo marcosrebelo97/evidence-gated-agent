@@ -64,7 +64,7 @@ Vitest · tsx. Sem framework de agentes: o agente já é o Claude Code.
 - `src/gates.ts` — gates e a função `decide`; a verificação no commit exato fica em `pipeline.ts`
 - `src/notify.ts` — console e Telegram
 - `src/pipeline.ts` — orquestra um poll; `src/cli.ts` — entrada
-- `playbook/agent-playbook.md` — o roteiro de 10 etapas que o agente segue
+- `playbook/agent-playbook.md` — o roteiro de 11 etapas que o agente segue
 
 Dependências entram por injeção (`PipelineDeps`), para que o pipeline seja
 testável com fakes e o e2e rode com git real e um agente falso.

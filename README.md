@@ -36,7 +36,7 @@ flowchart TD
     A["Solicitação em linguagem natural<br/>+ prints de tela"] --> B{"Aprovação humana"}
     B -- aprovada --> C["Poll agendado<br/>lock de instância única + ledger"]
     C --> D["Repositório próprio do agente<br/>branch agent/&lt;id&gt;-&lt;slug&gt; · HOME vazio"]
-    D --> E["Claude Code headless, em sandbox<br/>roteiro de 10 etapas"]
+    D --> E["Claude Code headless, em sandbox<br/>roteiro de 11 etapas"]
     E -- "STATUS + REPORT.md" --> F{"SHA coletado para o clone principal<br/>commit · sem sobras · escopo"}
     F -- blocked --> G["Perguntas ao solicitante"]
     F -- "não confirma" --> I["Rejeitado<br/>repositório preservado"]
@@ -60,7 +60,7 @@ flowchart TD
    compartilha hooks, config, refs nem dotfiles com o orquestrador, e o
    orquestrador nunca roda git com o próprio ambiente dentro dele.
 4. **Agente com roteiro** — o prompt não é "implemente isso": é o
-   [roteiro de 10 etapas](playbook/agent-playbook.md), com critério explícito de
+   [roteiro de 11 etapas](playbook/agent-playbook.md), com critério explícito de
    ambiguidade, testes, type-check, code-review do próprio diff, commit
    cirúrgico e um contrato de saída legível por máquina.
 5. **Publicação por evidência** — o orquestrador traz o `HEAD` do agente para o

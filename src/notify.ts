@@ -26,6 +26,7 @@ const HEADLINES: Record<Outcome, string> = {
   ready: '✅ Implementado e validado (push desativado)',
   blocked: '❓ Bloqueado: a solicitação precisa de esclarecimento',
   rejected: '⛔ Rejeitado: a evidência não confirmou a entrega',
+  out_of_scope: '↩️ Fora do escopo: não é uma mudança de código neste repositório',
   failed: '❌ Falhou',
 };
 

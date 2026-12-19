@@ -7,9 +7,10 @@ import { z } from 'zod';
  * ready     — gates green, push disabled by config
  * blocked   — agent judged the request ambiguous and asked questions
  * rejected  — agent declared success but the evidence did not confirm it
+ * out_of_scope — the request is not a code change in this repository
  * failed    — agent or infrastructure failure
  */
-export const OUTCOMES = ['published', 'ready', 'blocked', 'rejected', 'failed'] as const;
+export const OUTCOMES = ['published', 'ready', 'blocked', 'rejected', 'out_of_scope', 'failed'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 const entrySchema = z.object({

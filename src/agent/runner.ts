@@ -8,7 +8,7 @@ import { sandboxEnv } from '../sandbox.js';
 export const STATUS_FILE = 'STATUS';
 export const REPORT_FILE = 'REPORT.md';
 
-export const AGENT_STATUSES = ['implemented', 'blocked', 'failed'] as const;
+export const AGENT_STATUSES = ['implemented', 'blocked', 'out_of_scope', 'failed'] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
 export interface AgentRun {

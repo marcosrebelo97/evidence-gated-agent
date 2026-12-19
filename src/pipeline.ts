@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { buildPrompt } from './agent/prompt.js';
+import { buildPrompt, buildTriagePrompt } from './agent/prompt.js';
+import type { TriageRunner } from './agent/triage.js';
 import { REPORT_FILE, STATUS_FILE, type AgentProbe, type AgentRunner } from './agent/runner.js';
 import type { ResolvedConfig } from './config.js';
 import { decide, gatesAreWorthRunning, type Evidence, type GateResult } from './gates.js';
@@ -18,6 +19,8 @@ export interface PipelineDeps {
   agent: AgentRunner;
   /** Asked only when a run ends with nothing to show, to tell an outage from a failed request. */
   probe: AgentProbe;
+  /** Present only when triage is enabled. */
+  triage?: { runner: TriageRunner; playbook: string };
   /**
    * `trusted`: the workspace holds only the untouched base (before the agent runs), so the
    * setup may use git transports and the user's HOME, e.g. for private dependencies.
@@ -158,6 +161,33 @@ async function execute(
   // A previous attempt may have kept its workspace for inspection; this starts clean.
   await git.createWorkspace(workspace, branch, baseline.base);
 
+  // The triage reads the untouched base, before the setup spends time installing anything.
+  let triageCost: number | undefined;
+  if (deps.triage) {
+    const triagePrompt = buildTriagePrompt({ template: deps.triage.playbook, request, attachments });
+    await writeAudit(join(runDir, 'triage-prompt.md'), triagePrompt);
+    const triage = await deps.triage.runner.run({
+      workspace,
+      readDirs: [runLayout(runDir).attachments],
+      prompt: triagePrompt,
+      home: await freshHome(workspace, deps),
+    });
+    await writeAudit(join(runDir, 'triage-output.json'), triage.rawOutput);
+    await writeAudit(join(runDir, 'triage-stderr.log'), triage.rawStderr);
+    triageCost = triage.costUsd;
+    deps.log(`[${request.id}] triage: ${triage.verdict}${triage.failure ? ` (${triage.failure})` : ''}`);
+    if (triage.verdict === 'out_of_scope') {
+      return {
+        outcome: 'out_of_scope',
+        reasons: ['triage found that the request is not a code change in this repository'],
+        report: triage.explanation,
+        costUsd: triage.costUsd,
+        attention: [],
+        keepWorkspace: false,
+      };
+    }
+  }
+
   // Still only the base here: nothing of the agent's has run yet, so the setup keeps the
   // user's HOME (SSH keys, registry tokens for private dependencies).
   const setup = await deps.runSetup(workspace, { trusted: true, home: undefined });
@@ -236,10 +266,12 @@ async function execute(
     decision,
   });
 
-  const result = { report: run.report, costUsd: run.costUsd, commit: evidence.commit, attention };
+  const costUsd = run.costUsd === undefined && triageCost === undefined ? undefined : (run.costUsd ?? 0) + (triageCost ?? 0);
+  const result = { report: run.report, costUsd, commit: evidence.commit, attention };
   if (!decision.publish) {
-    // A blocked run has no code worth inspecting; rejected and failed runs keep theirs.
-    return { ...result, outcome: decision.outcome, reasons: decision.reasons, keepWorkspace: decision.outcome !== 'blocked' };
+    // A blocked or out-of-scope run with no commit has no code worth inspecting; the others keep theirs.
+    const nothingToInspect = (decision.outcome === 'blocked' || decision.outcome === 'out_of_scope') && commitsAhead === 0;
+    return { ...result, outcome: decision.outcome, reasons: decision.reasons, keepWorkspace: !nothingToInspect };
   }
   if (!config.push) return { ...result, outcome: 'ready', reasons: [], keepWorkspace: true };
 

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { TriageInput, TriageResult, TriageRunner } from '../../src/agent/triage.js';
 import type { AgentHealth, AgentProbe, AgentRun, AgentRunInput, AgentRunner, AgentStatus } from '../../src/agent/runner.js';
 import { parseConfig, type ResolvedConfig } from '../../src/config.js';
 import type { GateResult } from '../../src/gates.js';
@@ -112,6 +113,15 @@ export class FakeProbe implements AgentProbe {
   async check() {
     this.calls++;
     return this.health;
+  }
+}
+
+export class FakeTriage implements TriageRunner {
+  readonly inputs: TriageInput[] = [];
+  result: TriageResult = { verdict: 'in_scope', explanation: '', costUsd: 0.02, rawOutput: '{}', rawStderr: '' };
+  async run(input: TriageInput) {
+    this.inputs.push(input);
+    return this.result;
   }
 }
 

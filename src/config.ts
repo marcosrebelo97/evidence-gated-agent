@@ -130,6 +130,36 @@ export const configSchema = z.object({
       .object({ name: z.string().min(1), email: z.string().min(3) })
       .default({ name: 'evidence-gated-agent', email: 'evidence-gated-agent@users.noreply.invalid' }),
   }),
+  /**
+   * A short read-only session before the agent: is this request a code change in this
+   * repository? Off by default. It uses `agent.command` with its own arguments, which should
+   * allow reading only.
+   */
+  triage: z
+    .object({
+      enabled: z.boolean().default(false),
+      args: z
+        .array(z.string())
+        .default([
+          '-p',
+          '--output-format',
+          'json',
+          '--setting-sources',
+          'project',
+          '--strict-mcp-config',
+          '--allowedTools',
+          'Read',
+          'Glob',
+          'Grep',
+        ]),
+      timeoutMs: z.number().int().positive().default(5 * 60_000),
+      playbook: z.string().min(1).optional(),
+    })
+    .default({
+      enabled: false,
+      args: ['-p', '--output-format', 'json', '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read', 'Glob', 'Grep'],
+      timeoutMs: 5 * 60_000,
+    }),
   /** Re-run by the orchestrator after the agent finishes. Publication requires all of them green. */
   gates: z.array(commandSchema).min(1, 'at least one gate is required: nothing is published without evidence'),
   push: z.boolean().default(true),
@@ -147,10 +177,12 @@ export type AgentConfig = z.infer<typeof configSchema>;
 export type ResolvedConfig = Omit<AgentConfig, 'workDir'> & {
   workDir: string;
   agent: AgentConfig['agent'] & { playbook: string };
+  triage: AgentConfig['triage'] & { playbook: string };
 };
 
 export const ORCHESTRATOR_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const DEFAULT_PLAYBOOK = join(ORCHESTRATOR_ROOT, 'playbook', 'agent-playbook.md');
+export const DEFAULT_TRIAGE_PLAYBOOK = join(ORCHESTRATOR_ROOT, 'playbook', 'triage-playbook.md');
 
 export function defaultWorkDir(repoPath: string, home = homedir()): string {
   const id = createHash('sha256').update(repoPath).digest('hex').slice(0, 8);
@@ -188,6 +220,10 @@ export function parseConfig(raw: unknown, baseDir: string): ResolvedConfig {
     agent: {
       ...config.agent,
       playbook: config.agent.playbook ? resolve(baseDir, config.agent.playbook) : DEFAULT_PLAYBOOK,
+    },
+    triage: {
+      ...config.triage,
+      playbook: config.triage.playbook ? resolve(baseDir, config.triage.playbook) : DEFAULT_TRIAGE_PLAYBOOK,
     },
   };
 }

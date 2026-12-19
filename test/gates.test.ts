@@ -52,6 +52,15 @@ describe('decide', () => {
     expect(decision.reasons[0]).toMatch(/no gate was executed/);
   });
 
+  it('never publishes a request the agent found out of scope, even with green gates', () => {
+    expect(decide({ ...publishable, declared: 'out_of_scope', commitsAhead: 0 })).toEqual({
+      publish: false,
+      outcome: 'out_of_scope',
+      reasons: ['agent found that the request is not a code change in this repository'],
+    });
+    expect(decide({ ...publishable, declared: 'out_of_scope' }).reasons[1]).toMatch(/created 1 commit/);
+  });
+
   it('keeps "blocked" as its own outcome and flags stray commits', () => {
     expect(decide({ ...publishable, declared: 'blocked', commitsAhead: 0 })).toEqual({
       publish: false,
