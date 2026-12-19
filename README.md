@@ -466,12 +466,18 @@ container num job separado.
 ## Evals
 
 Os testes usam um agente falso; o que depende do modelo é medido à parte, com
-sessões reais do Claude Code. Hoje os evals cobrem a triagem: 16 casos (10
-críticos, 4 adversários), conferidos por código, com verificação de que o
-repositório ficou intacto depois de cada sessão.
+sessões reais do Claude Code, conferidas por código:
+
+- **Triagem** — 16 casos (10 críticos, 4 adversários), com verificação de que
+  o repositório ficou intacto depois de cada sessão.
+- **Roteiro do agente** — 10 casos pelo orquestrador inteiro, com git, gates e
+  push reais. O avaliador relê as garantias no git (`main` intocada, nenhuma
+  ref extra, nenhum `.env` publicado, nenhum segredo do orquestrador vazado) e
+  roda um teste de aceite escondido no commit publicado.
 
 ```bash
-npm run evals
+npm run evals          # triagem
+npm run evals:agent    # roteiro do agente (precisa de token: ver docs/EVALS.md)
 ```
 
 Casos, método, resultados e limites em [docs/EVALS.md](docs/EVALS.md).

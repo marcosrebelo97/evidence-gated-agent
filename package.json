@@ -13,6 +13,7 @@
     "status": "tsx src/cli.ts status",
     "retry": "tsx src/cli.ts retry",
     "evals": "tsx evals/run.ts",
+    "evals:agent": "tsx evals/run-agent.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:container": "vitest run --config vitest.container.config.ts",

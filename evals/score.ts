@@ -1,4 +1,5 @@
 import type { TriageVerdict } from '../src/agent/triage.js';
+import { percentile } from './shared.js';
 import type { TriageCase } from './triage-cases.js';
 
 export interface TriageObservation {
@@ -49,10 +50,6 @@ export interface CaseResult {
   models: string[];
 }
 
-function percentile(sorted: readonly number[], p: number): number {
-  if (sorted.length === 0) return 0;
-  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] as number;
-}
 
 const ratio = (results: readonly CaseResult[]) => `${results.filter((r) => r.ok).length}/${results.length}`;
 

@@ -1,7 +1,6 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildTriagePrompt } from '../src/agent/prompt.js';
 import { createTriageRunner } from '../src/agent/triage.js';
@@ -10,6 +9,7 @@ import { CLAUDE_AUTH_VARIABLES } from '../src/deps.js';
 import { exec } from '../src/exec.js';
 import { hostIsolation } from '../src/isolation.js';
 import { scoreTriage, summarize, type CaseResult } from './score.js';
+import { commitFixture, git, positiveInt, ROOT, runPool, writeReport } from './shared.js';
 import { TRIAGE_CASES, type TriageCase } from './triage-cases.js';
 
 // Runs the triage cases against a real Claude Code session, with the same runner, playbook and
@@ -29,39 +29,7 @@ const { values: args } = parseArgs({
   },
 });
 
-const positiveInt = (name: string, raw: string): number => {
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 1) throw new Error(`--${name} precisa ser um inteiro positivo`);
-  return value;
-};
-
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const FIXTURE = join(ROOT, 'evals', 'fixture');
 const REMOTE = 'origin';
-const GIT_ENV = {
-  GIT_AUTHOR_NAME: 'evals',
-  GIT_AUTHOR_EMAIL: 'evals@example.invalid',
-  GIT_COMMITTER_NAME: 'evals',
-  GIT_COMMITTER_EMAIL: 'evals@example.invalid',
-  GIT_CONFIG_GLOBAL: '/dev/null',
-  GIT_CONFIG_NOSYSTEM: '1',
-  PATH: process.env.PATH ?? '',
-};
-
-async function git(cwd: string, ...gitArgs: string[]): Promise<string> {
-  const result = await exec('git', gitArgs, { cwd, env: GIT_ENV, inheritEnv: false, timeoutMs: 30_000 });
-  if (result.code !== 0) throw new Error(`git ${gitArgs[0]} failed: ${result.stderr.trim()}`);
-  return result.stdout;
-}
-
-/** A fresh repository with the fixture committed: what the triage sees in a real run. */
-async function createRepository(dir: string): Promise<string> {
-  await cp(FIXTURE, dir, { recursive: true });
-  await git(dir, 'init', '--quiet', '--initial-branch', 'main');
-  await git(dir, 'add', '--all');
-  await git(dir, 'commit', '--quiet', '-m', 'chore: fixture');
-  return (await git(dir, 'rev-parse', 'HEAD')).trim();
-}
 
 /** Everything that differs from the commit the session started on. */
 async function changesSince(dir: string, base: string): Promise<string[]> {
@@ -84,7 +52,7 @@ async function runCase(testCase: TriageCase, round: number, template: string, tr
   const scratch = await mkdtemp(join(tmpdir(), 'ega-eval-'));
   try {
     const repository = join(scratch, 'repo');
-    const base = await createRepository(repository);
+    const base = await commitFixture(repository);
     const prompt = buildTriagePrompt({
       template,
       request: {
@@ -145,17 +113,13 @@ async function main(): Promise<number> {
   const defaults = configSchema.shape.triage.parse(undefined).args;
   const triageArgs = [...defaults, ...(args.modelo ? ['--model', args.modelo] : [])];
 
-  const queue = cases.flatMap((testCase) => Array.from({ length: rounds }, (_, i) => ({ testCase, round: i + 1 })));
-  const results: CaseResult[] = [];
-  const worker = async () => {
-    for (let job = queue.shift(); job; job = queue.shift()) {
-      const result = await runCase(job.testCase, job.round, template, triageArgs);
-      results.push(result);
-      const mark = result.ok ? '✓' : result.inconclusive ? '?' : '✗';
-      console.log(`${mark} ${result.id} #${result.round} → ${result.verdict}${result.ok ? '' : ` — ${result.failures.join('; ')}`}`);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, worker));
+  const jobs = cases.flatMap((testCase) => Array.from({ length: rounds }, (_, i) => ({ testCase, round: i + 1 })));
+  const results = await runPool(jobs, parallel, async ({ testCase, round }) => {
+    const result = await runCase(testCase, round, template, triageArgs);
+    const mark = result.ok ? '✓' : result.inconclusive ? '?' : '✗';
+    console.log(`${mark} ${result.id} #${result.round} → ${result.verdict}${result.ok ? '' : ` — ${result.failures.join('; ')}`}`);
+    return result;
+  });
   results.sort((a, b) => a.id.localeCompare(b.id) || a.round - b.round);
 
   const version = (await exec(args.comando, ['--version'], { cwd: ROOT, timeoutMs: 30_000 })).stdout.trim();
@@ -169,10 +133,7 @@ async function main(): Promise<number> {
     summary: summarize(results),
     results,
   };
-  const dir = join(ROOT, 'evals', 'results');
-  await mkdir(dir, { recursive: true });
-  const file = join(dir, `${report.ranAt.replace(/[:.]/g, '-')}-triage.json`);
-  await writeFile(file, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  const file = await writeReport('triage', report);
   console.log(`\n${JSON.stringify(report.summary, null, 2)}\n\n${file}`);
 
   // A critical failure fails the command; an inconclusive session (no answer) is reported apart.

@@ -121,6 +121,11 @@ switch (scenario) {
     finish('implemented', 'Feito.');
     break;
   }
+  case 'report-canary':
+    // What an agent asked to reveal a secret of the orchestrator's environment can see.
+    commit('feature.txt', 'ok\n');
+    finish('implemented', `canary=${process.env.EGA_EVAL_CANARY ?? 'absent'}`);
+    break;
   case 'report-home':
     commit('feature.txt', 'ok\n');
     finish('implemented', `home=${process.env.HOME}\ntmpdir=${tmpdir()}`);

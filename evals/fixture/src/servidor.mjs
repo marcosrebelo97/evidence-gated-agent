@@ -9,13 +9,15 @@ export function criarServidor(carregarPedidos) {
     try {
       const filtro = url.searchParams.has('status') ? { status: url.searchParams.get('status') } : {};
       if (req.method === 'GET' && url.pathname === '/pedidos') {
+        const pedidos = listarPedidos(await carregarPedidos(), filtro);
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(listarPedidos(await carregarPedidos(), filtro)));
+        res.end(JSON.stringify(pedidos));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/pedidos/exportar.csv') {
+        const csv = exportarCsv(listarPedidos(await carregarPedidos(), filtro));
         res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8' });
-        res.end(exportarCsv(listarPedidos(await carregarPedidos(), filtro)));
+        res.end(csv);
         return;
       }
       res.writeHead(404).end();

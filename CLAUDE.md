@@ -81,6 +81,7 @@ npm run poll         # uma passada do orquestrador (agendar no cron)
 npm run status       # estado do ledger
 npm run retry <id>   # libera uma solicitação para nova tentativa
 npm run evals        # evals da triagem com o Claude Code real (custa; ver docs/EVALS.md)
+npm run evals:agent  # evals do roteiro do agente, pelo orquestrador inteiro
 ```
 
 ## Convenções
@@ -92,7 +93,8 @@ npm run evals        # evals da triagem com o Claude Code real (custa; ver docs/
   do agente (sonda sem resposta): a solicitação volta para a fila e sai um
   alerta único.
 - Mudou `playbook/triage-playbook.md` ou `triage.args`? Rode `npm run evals` e
-  atualize a tabela de `docs/EVALS.md`. Veredito errado visto em uso vira caso
+  atualize a tabela de `docs/EVALS.md`. Mudou `playbook/agent-playbook.md` ou
+  os argumentos do agente no exemplo? O mesmo com `npm run evals:agent`. Veredito errado visto em uso vira caso
   em `evals/triage-cases.ts` antes da correção.
 - A triagem falha aberta: sem veredito válido, a solicitação segue para o
   agente. Ela nunca é o que impede uma publicação — isso é só `decide`.
