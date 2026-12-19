@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ConsoleNotifier, formatSummary, TelegramNotifier, truncate, type RunSummary } from '../src/notify.js';
+import { ConsoleNotifier, formatSummary, NotifyError, TelegramNotifier, truncate, type RunSummary } from '../src/notify.js';
 
 const summary: RunSummary = {
   id: 'REQ-2',
@@ -67,5 +67,20 @@ describe('TelegramNotifier', () => {
     const error = await notifier.notify(summary).catch((e: Error) => e);
     expect(String(error)).toContain('401');
     expect(String(error)).not.toContain('SECRET-TOKEN');
+  });
+
+  const failing = (status: number, body: unknown) =>
+    new TelegramNotifier('T', '42', (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch)
+      .message('oi')
+      .catch((e: NotifyError) => e);
+
+  it('treats only a 400 about the text itself as final', async () => {
+    expect(await failing(400, { description: 'Bad Request: message is too long' })).toMatchObject({ permanent: true });
+    expect(await failing(400, { description: 'Bad Request: chat not found' })).toMatchObject({ permanent: false });
+    for (const status of [401, 403, 500, 502]) expect(await failing(status, {})).toMatchObject({ permanent: false });
+  });
+
+  it('carries the wait a rate limit asked for', async () => {
+    expect(await failing(429, { parameters: { retry_after: 7 } })).toMatchObject({ permanent: false, retryAfterMs: 7000 });
   });
 });

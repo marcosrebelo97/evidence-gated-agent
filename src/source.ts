@@ -11,6 +11,8 @@ export interface LoadedRequest {
 export interface InboxScan {
   approved: LoadedRequest[];
   pending: string[];
+  /** Who opened each pending request, for the notice that it awaits approval. */
+  awaiting: { id: string; requestedBy: string }[];
   invalid: { file: string; error: string }[];
 }
 
@@ -31,7 +33,7 @@ export class FileRequestSource implements RequestSource {
   }
 
   async scan(): Promise<InboxScan> {
-    const scan: InboxScan = { approved: [], pending: [], invalid: [] };
+    const scan: InboxScan = { approved: [], pending: [], awaiting: [], invalid: [] };
     const files = (await readdir(this.inboxDir)).filter((name) => name.endsWith('.json')).sort();
     const seen = new Set<string>();
 
@@ -50,6 +52,7 @@ export class FileRequestSource implements RequestSource {
         seen.add(request.id);
         if (!isApproved(request)) {
           scan.pending.push(request.id);
+          scan.awaiting.push({ id: request.id, requestedBy: request.requestedBy });
           continue;
         }
         scan.approved.push({ request, attachmentPaths: await this.resolveAttachments(request.attachments) });

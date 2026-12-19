@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { containerIsolation } from './container.js';
 import { hostIsolation, type Isolation } from './isolation.js';
 import { ConsoleNotifier, TelegramNotifier, type Notifier } from './notify.js';
+import { OutboxNotifier } from './outbox.js';
 import type { PipelineDeps } from './pipeline.js';
 import { FileRequestSource } from './source.js';
 
@@ -53,6 +54,7 @@ export async function createDefaultDeps(config: ResolvedConfig): Promise<Pipelin
   const isolation = await createIsolation(config, host);
   const agentSettings = { ...config.agent, passEnv: agentPassEnv(config), remote: config.remote };
   const probeDir = join(config.workDir, 'probe');
+  const log = (message: string) => console.error(`${new Date().toISOString()} ${message}`);
   return {
     config,
     source: new FileRequestSource(config.inboxDir),
@@ -87,9 +89,9 @@ export async function createDefaultDeps(config: ResolvedConfig): Promise<Pipelin
         home,
       }),
     runGates: (dir, { home }) => runCommands(isolation, config.gates, dir, { remote: config.remote, network: 'gates', home }),
-    notifier: createNotifier(config),
+    notifier: new OutboxNotifier(createNotifier(config), join(config.workDir, 'outbox'), () => new Date(), log),
     playbook: await readFile(config.agent.playbook, 'utf8'),
     now: () => new Date(),
-    log: (message) => console.error(`${new Date().toISOString()} ${message}`),
+    log,
   };
 }

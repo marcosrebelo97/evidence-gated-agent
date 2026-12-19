@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { buildPrompt, buildTriagePrompt } from './agent/prompt.js';
 import type { TriageRunner } from './agent/triage.js';
 import { REPORT_FILE, STATUS_FILE, type AgentProbe, type AgentRunner } from './agent/runner.js';
@@ -8,7 +8,7 @@ import { decide, gatesAreWorthRunning, type Evidence, type GateResult } from './
 import type { GitOps } from './git.js';
 import type { Notifier, RunSummary } from './notify.js';
 import { branchName, findForbidden } from './scope.js';
-import type { LoadedRequest, RequestSource } from './source.js';
+import type { InboxScan, LoadedRequest, RequestSource } from './source.js';
 import { Ledger, type Outcome } from './state/ledger.js';
 import { acquireLock } from './state/lock.js';
 
@@ -40,6 +40,12 @@ export function runnerPaths(workDir: string) {
     lock: join(workDir, 'poll.lock'),
     /** Present while the agent is unavailable: one alert when it appears, one notice when it goes. */
     outage: join(workDir, 'outage.json'),
+    /** One empty file per pending request already announced. */
+    announced: (id: string) => join(workDir, 'announced', id),
+    /** Present while passes are being aborted by an unexpected error. */
+    aborted: join(workDir, 'aborted.json'),
+    /** Rewritten at the end of every pass that completed: what a watchdog looks at. */
+    heartbeat: join(workDir, 'heartbeat'),
     /** One directory per attempt, so a retry never overwrites the audit trail of the previous one. */
     runDir: (id: string, startedAt: Date) => join(workDir, 'runs', id, startedAt.toISOString().replace(/[:.]/g, '-')),
     workspace: (id: string) => join(workDir, 'workspaces', id),
@@ -60,11 +66,38 @@ export class OutageError extends Error {
   }
 }
 
-/** A notice that must never break the run that sends it. */
-async function announce(deps: PipelineDeps, text: string): Promise<void> {
-  await deps.notifier.message(text).catch((error: Error) => {
-    deps.log(`notice not delivered: ${error.message}`);
-  });
+/** A notice that must never break the run that sends it. True when it was sent or queued. */
+async function announce(deps: PipelineDeps, text: string): Promise<boolean> {
+  try {
+    await deps.notifier.message(text);
+    return true;
+  } catch (error) {
+    deps.log(`notice not delivered: ${(error as Error).message}`);
+    return false;
+  }
+}
+
+/**
+ * Tells, once, that a request arrived and waits for approval. The notice carries who opened
+ * it and nothing of what was written: the text of an unapproved request goes nowhere.
+ */
+async function announceAwaiting(deps: PipelineDeps, awaiting: InboxScan['awaiting']): Promise<void> {
+  const paths = runnerPaths(deps.config.workDir);
+  for (const { id, requestedBy } of awaiting) {
+    try {
+      const marker = paths.announced(id);
+      const known = await readFile(marker).then(
+        () => true,
+        () => false,
+      );
+      if (known) continue;
+      if (!(await announce(deps, `📨 Solicitação ${id} chegou (aberta por ${requestedBy}) e aguarda aprovação.`))) continue;
+      await mkdir(dirname(marker), { recursive: true });
+      await writeFile(marker, `${deps.now().toISOString()}\n`, 'utf8');
+    } catch (error) {
+      deps.log(`[${id}] could not record the awaiting-approval notice: ${(error as Error).message}`);
+    }
+  }
 }
 
 /**
@@ -293,6 +326,11 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
   const attempt = ledger.has(request.id) ? (await ledger.restart(request.id, branch, startedAt)).attempt : 1;
   if (attempt === 1) await ledger.start(request.id, branch, startedAt);
 
+  if (deps.config.notices.started) {
+    const again = attempt > 1 ? ` (tentativa ${attempt} de ${deps.config.maxAttempts})` : '';
+    await announce(deps, `🛠️ Em atendimento${again} — ${request.id}\n${request.title}\nSolicitante: ${request.requestedBy}\nBranch: ${branch}`);
+  }
+
   let result: Execution;
   try {
     result = await execute(loaded, branch, runDir, deps);
@@ -412,6 +450,13 @@ export async function pollOnce(deps: PipelineDeps): Promise<PollReport> {
 
     const scan = await deps.source.scan();
     report.pending = scan.pending;
+
+    // Messages an earlier poll could not deliver go first, so the channel reads in order.
+    await deps.notifier.flush?.().catch((error: Error) => {
+      deps.log(`could not resend queued notifications: ${error.message}`);
+    });
+    // Announced even during an outage: approving does not depend on the agent.
+    if (deps.config.notices.awaitingApproval) await announceAwaiting(deps, scan.awaiting);
     report.invalid = scan.invalid;
     for (const invalid of scan.invalid) deps.log(`invalid request file ${invalid.file}: ${invalid.error}`);
 
@@ -459,4 +504,44 @@ export async function pollOnce(deps: PipelineDeps): Promise<PollReport> {
     await lock.release();
   }
   return report;
+}
+
+/**
+ * A pass for the scheduler. An unexpected error (unreadable ledger, inbox gone, disk full) is
+ * rethrown, but first reported once: a cron job that dies every minute must not be silent,
+ * and must not send an alert every minute either.
+ */
+export async function pollWithAlert(deps: PipelineDeps): Promise<PollReport> {
+  const paths = runnerPaths(deps.config.workDir);
+  const wasAborted = () =>
+    readFile(paths.aborted).then(
+      () => true,
+      () => false,
+    );
+  try {
+    const report = await pollOnce(deps);
+    if (report.locked) return report;
+    if (await wasAborted()) {
+      await rm(paths.aborted, { force: true });
+      await announce(deps, '✅ As passadas do orquestrador voltaram a completar.');
+    }
+    await mkdir(deps.config.workDir, { recursive: true });
+    await writeFile(paths.heartbeat, `${deps.now().toISOString()}\n`, 'utf8');
+    return report;
+  } catch (error) {
+    const reason = (error as Error).message;
+    if (!(await wasAborted())) {
+      const alerted = await announce(
+        deps,
+        `🚨 A passada do orquestrador foi interrompida: ${reason}\nNenhuma solicitação será atendida até isso ser corrigido.`,
+      );
+      if (alerted) {
+        await mkdir(deps.config.workDir, { recursive: true }).catch(() => undefined);
+        await writeFile(paths.aborted, `${JSON.stringify({ since: deps.now().toISOString(), reason })}\n`, 'utf8').catch(
+          () => undefined,
+        );
+      }
+    }
+    throw error;
+  }
 }

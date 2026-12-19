@@ -169,6 +169,15 @@ export const configSchema = z.object({
    */
   maxAttempts: z.number().int().min(1).max(5).default(1),
   notifier: notifierSchema.default({ type: 'console' }),
+  /** Notices besides the outcome of each run. Both off by default. */
+  notices: z
+    .object({
+      /** One notice when a request starts being attended. */
+      started: z.boolean().default(false),
+      /** One notice, once, for a request that arrived and still waits for approval. */
+      awaitingApproval: z.boolean().default(false),
+    })
+    .default({ started: false, awaitingApproval: false }),
 });
 
 export type AgentConfig = z.infer<typeof configSchema>;

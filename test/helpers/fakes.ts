@@ -129,6 +129,7 @@ export class CollectingNotifier implements Notifier {
   readonly sent: RunSummary[] = [];
   readonly messages: string[] = [];
   fail = false;
+  flush?: () => Promise<void>;
   async message(text: string) {
     if (this.fail) throw new Error('telegram down');
     this.messages.push(text);

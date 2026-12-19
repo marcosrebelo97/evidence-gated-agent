@@ -1,7 +1,7 @@
-import { lstat, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { pollOnce, runnerPaths } from '../src/pipeline.js';
+import { pollOnce, pollWithAlert, runnerPaths } from '../src/pipeline.js';
 import { Ledger } from '../src/state/ledger.js';
 import { APPROVAL, createHarness, FakeGit, FakeTriage, gate, type Harness } from './helpers/fakes.js';
 
@@ -243,6 +243,96 @@ describe('pollOnce — blocked and failures', () => {
     const [run] = (await pollOnce(h.deps)).processed;
     expect(run?.outcome).toBe('published');
     expect(h.logs.some((line) => line.includes('notification failed: telegram down'))).toBe(true);
+  });
+});
+
+describe('pollOnce — notices', () => {
+  const pending = (id: string) => ({ id, title: 'Texto que não foi aprovado', description: 'detalhe reservado', requestedBy: 'bia' });
+
+  it('announces a pending request once, without any of its text', async () => {
+    h = await createHarness({ notices: { awaitingApproval: true } });
+    await h.addRequest(pending('REQ-9'));
+    await pollOnce(h.deps);
+    await pollOnce(h.deps);
+
+    expect(h.notifier.messages).toEqual(['📨 Solicitação REQ-9 chegou (aberta por bia) e aguarda aprovação.']);
+    expect(await ledgerEntry('REQ-9')).toBeUndefined();
+  });
+
+  it('tries the pending notice again when it could not be delivered', async () => {
+    h = await createHarness({ notices: { awaitingApproval: true } });
+    await h.addRequest(pending('REQ-9'));
+    h.notifier.fail = true;
+    await pollOnce(h.deps);
+    h.notifier.fail = false;
+    await pollOnce(h.deps);
+    expect(h.notifier.messages).toHaveLength(1);
+  });
+
+  it('keeps announcing pending requests during an outage', async () => {
+    h = await createHarness({ notices: { awaitingApproval: true } });
+    h.agent.violation = 'agent exited with code 1';
+    h.probe.health = { ok: false, reason: 'down' };
+    await h.addRequest(approved('REQ-1'));
+    await pollOnce(h.deps);
+    await h.addRequest(pending('REQ-9'));
+    await pollOnce(h.deps);
+    expect(h.notifier.messages.at(-1)).toMatch(/REQ-9 chegou/);
+  });
+
+  it('says nothing about pending requests or starts unless asked to', async () => {
+    await h.addRequest(pending('REQ-9'));
+    await h.addRequest(approved('REQ-1'));
+    await pollOnce(h.deps);
+    expect(h.notifier.messages).toEqual([]);
+  });
+
+  it('announces the start of a run before its outcome', async () => {
+    h = await createHarness({ notices: { started: true } });
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    expect(h.notifier.messages[0]).toMatch(/^🛠️ Em atendimento — REQ-1\n.*\nSolicitante: ana\nBranch: agent\/REQ-1-/);
+    expect(h.notifier.sent).toHaveLength(1);
+  });
+
+  it('resends queued notifications at the start of the pass', async () => {
+    let flushed = 0;
+    h.notifier.flush = async () => {
+      flushed++;
+    };
+    await pollOnce(h.deps);
+    expect(flushed).toBe(1);
+  });
+});
+
+describe('pollWithAlert', () => {
+  const breakLedger = () => mkdir(runnerPaths(h.config.workDir).ledger, { recursive: true });
+
+  it('alerts once when passes are being aborted, and once when they complete again', async () => {
+    await breakLedger();
+    await expect(pollWithAlert(h.deps)).rejects.toThrow();
+    await expect(pollWithAlert(h.deps)).rejects.toThrow();
+    expect(h.notifier.messages).toHaveLength(1);
+    expect(h.notifier.messages[0]).toMatch(/passada do orquestrador foi interrompida/);
+
+    await rm(runnerPaths(h.config.workDir).ledger, { recursive: true });
+    await pollWithAlert(h.deps);
+    expect(h.notifier.messages.at(-1)).toMatch(/voltaram a completar/);
+    expect(h.notifier.messages).toHaveLength(2);
+  });
+
+  it('writes a heartbeat after every completed pass', async () => {
+    await pollWithAlert(h.deps);
+    expect(await readFile(runnerPaths(h.config.workDir).heartbeat, 'utf8')).toMatch(/^2026-01-10T/);
+  });
+
+  it('alerts again on the next pass when the alert itself could not be delivered', async () => {
+    await breakLedger();
+    h.notifier.fail = true;
+    await expect(pollWithAlert(h.deps)).rejects.toThrow();
+    h.notifier.fail = false;
+    await expect(pollWithAlert(h.deps)).rejects.toThrow();
+    expect(h.notifier.messages).toHaveLength(1);
   });
 });
 
