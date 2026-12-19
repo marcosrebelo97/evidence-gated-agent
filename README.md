@@ -14,6 +14,13 @@ continua humano.
 > projetos privados. Não contém código, dados nem regras de negócio de nenhum
 > deles.
 
+> [!WARNING]
+> **Para uso real, rode em modo container.** No modo padrão (`none`) o agente
+> executa comandos no seu computador, com o seu usuário: as regras do
+> orquestrador protegem o repositório e a publicação, não a máquina. O modo
+> container é o que impede um script do agente de tocar arquivos fora do
+> repositório dele. Veja [Isolamento](#isolamento-none-ou-container).
+
 ## Por que existe
 
 Fazer um agente escrever código é a parte fácil. A parte difícil é o sistema
@@ -107,8 +114,8 @@ relatório. Isso é a camada fraca: as permissões do Claude Code casam pelo
 começo do comando. A camada que vale é a do orquestrador, dentro de `decide`:
 
 - **caminhos protegidos** (`deletions.protectedPaths`, sem diferenciar
-  maiúsculas) nunca são removidos, renomeados para outro lugar, esvaziados nem
-  trocados por link ou submódulo; o padrão inclui README, licença, `.github/`,
+  maiúsculas) nunca são removidos, renomeados para outro lugar, reduzidos a
+  vazio ou só espaços, nem trocados por link ou submódulo; o padrão inclui README, licença, `.github/`,
   manifestos e lockfiles de vários ecossistemas e **migrations de banco**,
   porque apagar uma migration quebra todo banco em que ela ainda não rodou
   (editar uma migration existente não é recusado, mas sempre vai para os pontos
@@ -118,10 +125,18 @@ começo do comando. A camada que vale é a do orquestrador, dentro de `decide`:
   caminho inteiro (`src/a.ts` não conta como citado por `src/a.tsx`), impede a
   publicação (`deletions.requireExplanation`);
 - **toda remoção e todo arquivo movido aparecem na notificação** (🗑️ e ↪️) e
-  ficam no `evidence.json`. Mover não conta no limite, para não punir
+  ficam no `evidence.json` (`deletedFiles`, `movedFiles`, `replacedFiles`). A
+  notificação põe primeiro os motivos e os avisos de teste e corta cada lista
+  em 20 itens, para que um diff grande não empurre o importante para fora da
+  mensagem.
+
+Para proteger mais caminhos, use `deletions.extraProtectedPaths`: ele soma à
+lista padrão. `deletions.protectedPaths` substitui a lista inteira; use só para
+tirar um padrão, sabendo que os outros saem junto se não forem repetidos. Mover não conta no limite, para não punir
   refatoração, mas não passa calado.
 
-O que essas regras não pegam: esvaziar um arquivo que não é protegido. Elas
+O que essas regras não pegam: esvaziar um arquivo que não é protegido, ou
+cortar um protegido sem deixá-lo vazio. Elas
 contam arquivos, não conteúdo; aí quem responde são os gates e o revisor.
 
 E a última camada continua humana: o que é publicado é uma branch nova; a
@@ -135,11 +150,13 @@ de teste, não. Os padrões padrão cobrem pastas `test/`, `tests/` e
 `__tests__/` em qualquer nível e nomes como `*.test.*`, `*.spec.*`, `*_test.*`,
 `*_spec.*` e `test_*.*`: são um ponto de partida, a ajustar por repositório
 (por exemplo, `*Test.java`). Com `"onTestRemoval": "reject"`, o commit
-nem é publicado. A regra pega o caso direto — apagar —, não testes esvaziados,
-pulados com `.skip` ou desligados no script de teste: esses continuam sendo
-trabalho do revisor (`package.json`, `*.config.*`, `pytest.ini`,
-`pyproject.toml`, `setup.cfg`, `conftest.py` e `.mocharc*` entram em
-`attentionPaths`).
+nem é publicado. Um teste pode também deixar de testar sem sumir (esvaziado,
+marcado com `.skip`, desligado no script de teste). Isso não é recusado, mas
+nunca passa calado: todo arquivo de teste existente que o commit altera aparece
+na notificação (✏️), e os arquivos que ligam e desligam testes
+(`package.json`, `*.config.*`, `pytest.ini`, `pyproject.toml`, `setup.cfg`,
+`conftest.py`, `.mocharc*`) entram em `attentionPaths`. Julgar se a alteração
+enfraqueceu o teste é do revisor.
 
 ### Desfechos
 

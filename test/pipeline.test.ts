@@ -110,6 +110,27 @@ describe('pollOnce — publication', () => {
     expect(h.git.pushed).toEqual([]);
   });
 
+  it('shows the reviewer every existing test file the commit edits', async () => {
+    h.agent.effect = { commitsAhead: 1, changedFiles: ['test/a.test.ts', 'src/b.ts'], removals: { modified: ['test/a.test.ts', 'src/b.ts'] } };
+    await h.addRequest(approved());
+    const [run] = (await pollOnce(h.deps)).processed;
+    expect(run).toMatchObject({ outcome: 'published', modifiedTests: ['test/a.test.ts'] });
+  });
+
+  it('adds extraProtectedPaths to the default list, and matches forbidden paths in any case', async () => {
+    h = await createHarness({ deletions: { extraProtectedPaths: ['infra/**'] } });
+    h.agent.report = 'Removidos infra/main.tf e LICENSE.';
+    h.agent.effect = { commitsAhead: 1, changedFiles: [], removals: { deleted: ['infra/main.tf', 'LICENSE'] } };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).processed[0]?.reasons).toEqual(['protected paths deleted or renamed: infra/main.tf, LICENSE']);
+
+    h = await createHarness();
+    h.agent.effect = { commitsAhead: 1, changedFiles: ['config/.ENV'] };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).processed[0]?.outcome).toBe('rejected');
+    expect(h.git.pushed).toEqual([]);
+  });
+
   it('refuses any deletion when deletions.maxFiles is 0, and can drop the explanation rule', async () => {
     h = await createHarness({ deletions: { maxFiles: 0 } });
     h.agent.report = 'Removido src/dead.ts.';
@@ -231,8 +252,9 @@ describe('removed tests', () => {
       deleted: ['test/a.test.ts'],
       renamed: [{ from: 'test/b.test.ts', to: 'docs/b.txt' }],
       replaced: ['README.md', 'LICENSE', 'vendor/lib'],
+      modified: ['src/edited.ts'],
     });
-    expect(parseRemovals('')).toEqual({ deleted: [], renamed: [], replaced: [] });
+    expect(parseRemovals('')).toEqual({ deleted: [], renamed: [], replaced: [], modified: [] });
   });
 
   it('reports deleted tests and tests renamed out of the test patterns, not tests moved between them', () => {
@@ -246,6 +268,7 @@ describe('removed tests', () => {
             { from: 'src/d.ts', to: 'src/e.ts' },
           ],
           replaced: [],
+          modified: [],
         },
         patterns,
       ),
@@ -255,7 +278,7 @@ describe('removed tests', () => {
   it('matches the default patterns in nested folders and common ecosystems, without false positives', () => {
     const tests = ['packages/x/test/a.js', 'src/test/java/FooTest.java', 'tests/unit/y.py', 'src/a.test.ts', 'foo_test.go', 'user_spec.rb', 'test_bar.py', 'web/__tests__/z.tsx'];
     const others = ['latest.json', 'contest.ts', 'attest/a.ts', 'src/testing.ts', 'docs/spec.md'];
-    expect(removedTests({ deleted: [...tests, ...others], renamed: [], replaced: [] }, h.config.testPaths)).toEqual(tests);
+    expect(removedTests({ deleted: [...tests, ...others], renamed: [], replaced: [], modified: [] }, h.config.testPaths)).toEqual(tests);
   });
 });
 

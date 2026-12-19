@@ -16,6 +16,8 @@ export interface RunSummary {
   deletedFiles?: string[];
   /** Every file the commit renames, as 'from → to'. */
   movedFiles?: string[];
+  /** Existing test files the commit edits. */
+  modifiedTests?: string[];
   report: string;
   costUsd?: number | undefined;
   durationMs: number;
@@ -57,6 +59,13 @@ const TELEGRAM_LIMIT = 4_096;
 const CHANNEL_PROBLEM = /chat not found|bot was blocked|chat_id is empty|group chat was upgraded/i;
 const TEXT_PROBLEM = /message is too long|message text is empty|text must be|can't parse entities|must be encoded in UTF-8/i;
 
+/** At most LIST_MAX items, so one long list never pushes the rest out of the message. */
+const LIST_MAX = 20;
+function list(items: readonly string[]): string {
+  const shown = items.slice(0, LIST_MAX).join(', ');
+  return items.length > LIST_MAX ? `${shown} … e mais ${items.length - LIST_MAX} (lista completa no evidence.json)` : shown;
+}
+
 export function formatSummary(summary: RunSummary): string {
   const minutes = (summary.durationMs / 60_000).toFixed(1);
   const lines = [
@@ -66,19 +75,23 @@ export function formatSummary(summary: RunSummary): string {
     `Branch: ${summary.branch}${summary.commit ? ` @ ${summary.commit.slice(0, 10)}` : ''}`,
     `Duração: ${minutes} min${summary.costUsd !== undefined ? ` · custo do agente: US$ ${summary.costUsd.toFixed(2)}` : ''}`,
   ];
+  // Most important first: a message channel cuts long texts at the end.
+  if (summary.reasons.length > 0) lines.push('', 'Motivos:', ...summary.reasons.map((reason) => `• ${reason.slice(0, 500)}`));
+  if (summary.removedTests && summary.removedTests.length > 0) {
+    lines.push('', `⚠️ Testes removidos: os gates não cobrem o que deixou de rodar: ${list(summary.removedTests)}`);
+  }
+  if (summary.modifiedTests && summary.modifiedTests.length > 0) {
+    lines.push('', `✏️ Testes existentes alterados (confira se ainda testam o mesmo): ${list(summary.modifiedTests)}`);
+  }
   if (summary.attention.length > 0) {
-    lines.push('', `⚠️ Atenção do revisor: o diff altera arquivos que definem build, testes ou agentes: ${summary.attention.join(', ')}`);
+    lines.push('', `⚠️ Atenção do revisor: o diff altera arquivos que definem build, testes ou agentes: ${list(summary.attention)}`);
   }
   if (summary.deletedFiles && summary.deletedFiles.length > 0) {
-    lines.push('', `🗑️ Arquivos removidos (${summary.deletedFiles.length}): ${summary.deletedFiles.join(', ')}`);
+    lines.push('', `🗑️ Arquivos removidos (${summary.deletedFiles.length}): ${list(summary.deletedFiles)}`);
   }
   if (summary.movedFiles && summary.movedFiles.length > 0) {
-    lines.push('', `↪️ Arquivos movidos (${summary.movedFiles.length}): ${summary.movedFiles.join(', ')}`);
+    lines.push('', `↪️ Arquivos movidos (${summary.movedFiles.length}): ${list(summary.movedFiles)}`);
   }
-  if (summary.removedTests && summary.removedTests.length > 0) {
-    lines.push('', `⚠️ Testes removidos: os gates não cobrem o que deixou de rodar: ${summary.removedTests.join(', ')}`);
-  }
-  if (summary.reasons.length > 0) lines.push('', 'Motivos:', ...summary.reasons.map((reason) => `• ${reason}`));
   if (summary.report.trim()) lines.push('', 'Relatório do agente:', summary.report.trim());
   return lines.join('\n');
 }

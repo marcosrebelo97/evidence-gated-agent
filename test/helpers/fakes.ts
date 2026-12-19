@@ -56,7 +56,7 @@ export class FakeGit implements GitOps {
   }
   async removals() {
     this.check('removals');
-    return { deleted: [], renamed: [], replaced: [], ...this.state.removals };
+    return { deleted: [], renamed: [], replaced: [], modified: [], ...this.state.removals };
   }
   async dirtyFiles() {
     this.check('dirtyFiles');

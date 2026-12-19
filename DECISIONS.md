@@ -424,13 +424,16 @@ e o orquestrador não dizia nada. O padrão é destacar, não recusar, porque
 apagar teste às vezes é a mudança certa (código removido junto) e o revisor
 humano está sempre no caminho antes do merge; quem quer a trava dura liga o
 `reject`. A regra cobre apagar; esvaziar um teste, marcá-lo com `.skip` ou
-mexer no script de teste ficam para o revisor, ajudado por `attentionPaths`.
+mexer no script de teste ficam para o revisor, mas nunca calados: todo arquivo
+de teste existente que o commit altera é listado na notificação, e os arquivos
+que ligam e desligam testes estão em `attentionPaths`. Recusar teste alterado
+não seria proporcional: quase toda mudança legítima atualiza algum teste.
 
 ## 25. Remover é permitido, em camadas, e a que decide é determinística
 
 O agente pode remover arquivos com `git rm`. `decide` recusa a publicação se o
-commit remover, renomear para fora, esvaziar ou trocar por link um caminho
-protegido (sem diferenciar maiúsculas), remover mais que
+commit remover, renomear para fora, reduzir a vazio (ou só espaços) ou trocar
+por link um caminho protegido (sem diferenciar maiúsculas), remover mais que
 `deletions.maxFiles` arquivos ou remover algum arquivo que o relatório não cite
 pelo caminho exato. Toda remoção vai para a notificação.
 

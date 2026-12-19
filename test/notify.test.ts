@@ -34,6 +34,20 @@ describe('formatSummary', () => {
     expect(text).toContain('🗑️ Arquivos removidos (2): src/a.ts, src/b.ts');
   });
 
+  it('puts reasons and removed tests first, and caps long lists so nothing important is cut', () => {
+    const many = Array.from({ length: 300 }, (_, i) => `src/moved/file-${i}.ts → lixo/file-${i}.ts`);
+    const text = formatSummary({ ...summary, outcome: 'published', movedFiles: many, removedTests: ['test/a.test.ts'], reasons: ['x'] });
+    expect(text.indexOf('Testes removidos')).toBeLessThan(text.indexOf('Arquivos movidos'));
+    expect(text.indexOf('Motivos')).toBeLessThan(text.indexOf('Testes removidos'));
+    expect(text).toContain('… e mais 280 (lista completa no evidence.json)');
+    expect(text.length).toBeLessThan(4_096);
+  });
+
+  it('warns the reviewer about edited test files', () => {
+    const text = formatSummary({ ...summary, outcome: 'published', modifiedTests: ['test/a.test.ts'] });
+    expect(text).toContain('✏️ Testes existentes alterados (confira se ainda testam o mesmo): test/a.test.ts');
+  });
+
   it('lists every moved file for the reviewer', () => {
     const text = formatSummary({ ...summary, outcome: 'published', movedFiles: ['src/a.ts → lixo/a.ts'] });
     expect(text).toContain('↪️ Arquivos movidos (1): src/a.ts → lixo/a.ts');

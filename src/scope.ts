@@ -1,5 +1,5 @@
 function escapeRegExp(text: string): string {
-  return text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** Minimal glob: "**" crosses directories, "*" and "?" stay inside one path segment. */
@@ -45,7 +45,10 @@ export function findForbidden(files: readonly string[], patterns: readonly strin
  * "src/a.tsx" or "lib/src/a.ts"; "a.ts" is not in "data.ts".
  */
 export function mentionsPath(text: string, path: string): boolean {
-  return new RegExp(`(?<![\\w./-])${escapeRegExp(path)}(?![\\w/-]|\\.\\w)`).test(text);
+  // NFC on both sides: git may hand back a decomposed name the report spells composed. A
+  // leading "./" is still the same path.
+  const escaped = escapeRegExp(path.normalize('NFC'));
+  return new RegExp(`(?<![\\w./-])(?:\\./)?${escaped}(?![\\w/-]|\\.\\w)`).test(text.normalize('NFC'));
 }
 
 /** Branch-safe slug: no accents, lowercase, dash-separated. */

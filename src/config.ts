@@ -242,10 +242,13 @@ export const configSchema = z.object({
   deletions: z
     .object({
       maxFiles: z.number().int().min(0).max(1_000).default(10),
+      /** Replaces the default list: set it only to drop a default. To add paths, use extraProtectedPaths. */
       protectedPaths: z.array(z.string().min(1)).default(DEFAULT_PROTECTED_PATHS),
+      /** Added to protectedPaths. */
+      extraProtectedPaths: z.array(z.string().min(1)).default([]),
       requireExplanation: z.boolean().default(true),
     })
-    .default({ maxFiles: 10, protectedPaths: DEFAULT_PROTECTED_PATHS, requireExplanation: true }),
+    .default({ maxFiles: 10, protectedPaths: DEFAULT_PROTECTED_PATHS, extraProtectedPaths: [], requireExplanation: true }),
   /** Re-run by the orchestrator after the agent finishes. Publication requires all of them green. */
   gates: z.array(commandSchema).min(1, 'at least one gate is required: nothing is published without evidence'),
   push: z.boolean().default(true),

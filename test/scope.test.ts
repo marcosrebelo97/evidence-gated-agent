@@ -47,6 +47,21 @@ describe('mentionsPath', () => {
     expect(mentionsPath('removido data.ts', 'a.ts')).toBe(false);
     expect(mentionsPath('a+b(1).txt saiu', 'a+b(1).txt')).toBe(true);
   });
+
+  it('takes glob and regexp characters in a path literally, and fast', () => {
+    expect(mentionsPath('removido *star.ts', '*star.ts')).toBe(true);
+    expect(mentionsPath('removido b.ts', 'a?b.ts')).toBe(false);
+    expect(mentionsPath('removido a?b.ts', 'a?b.ts')).toBe(true);
+    expect(mentionsPath('removido [x].ts', '[x].ts')).toBe(true);
+    const started = Date.now();
+    expect(mentionsPath('a'.repeat(5_000), `${'a*'.repeat(40)}c`)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('accepts a leading ./ and a name in another Unicode normal form', () => {
+    expect(mentionsPath('removi ./src/a.ts', 'src/a.ts')).toBe(true);
+    expect(mentionsPath('removi src/exportação.mjs', 'src/exporta\u0063\u0327\u0061\u0303o.mjs')).toBe(true);
+  });
 });
 
 describe('globToRegExp', () => {

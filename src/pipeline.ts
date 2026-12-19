@@ -214,6 +214,8 @@ interface Execution {
   deletedFiles?: string[];
   /** Every file the commit renames: a move can hide a removal from a quick read. */
   movedFiles?: string[];
+  /** Existing test files the commit edits. */
+  modifiedTests?: string[];
   keepWorkspace: boolean;
   /** A failure before any push, with no interruption: safe to attempt again. */
   retryable?: boolean;
@@ -314,7 +316,7 @@ async function execute(
   const head = await git.collect(workspace, request.id, baseline.base);
   const commitsAhead = await git.commitsAhead(baseline.base, head);
   const changed = await git.changedFiles(baseline.base, head);
-  const removals: Removals = commitsAhead > 0 ? await git.removals(baseline.base, head) : { deleted: [], renamed: [], replaced: [] };
+  const removals: Removals = commitsAhead > 0 ? await git.removals(baseline.base, head) : { deleted: [], renamed: [], replaced: [], modified: [] };
   const preliminary = {
     declared: run.status,
     contractViolation: run.contractViolation,
@@ -328,7 +330,7 @@ async function execute(
     // A protected file renamed away is gone from where everyone expects it, too.
     protectedRemoved: findForbidden(
       [...removals.deleted, ...removals.renamed.map((r) => r.from), ...removals.replaced],
-      config.deletions.protectedPaths,
+      [...config.deletions.protectedPaths, ...config.deletions.extraProtectedPaths],
       { ignoreCase: true },
     ),
     unexplainedDeletions: config.deletions.requireExplanation
@@ -362,6 +364,9 @@ async function execute(
     base: baseline.base,
     changedFiles: changed,
     attention,
+    movedFiles: removals.renamed,
+    replacedFiles: removals.replaced,
+    modifiedTests: findForbidden([...removals.modified, ...removals.replaced], config.testPaths),
     decision,
   });
 
@@ -373,6 +378,8 @@ async function execute(
     attention,
     removedTests: evidence.removedTests,
     deletedFiles: evidence.deletedFiles,
+    // A test edited in place can stop testing (skip, emptied assertion) without any file going away.
+    modifiedTests: findForbidden([...removals.modified, ...removals.replaced], config.testPaths),
     movedFiles: removals.renamed.map(({ from, to }) => `${from} → ${to}`),
   };
   if (!decision.publish) {
@@ -482,6 +489,7 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
     removedTests: result.removedTests ?? [],
     deletedFiles: result.deletedFiles ?? [],
     movedFiles: result.movedFiles ?? [],
+    modifiedTests: result.modifiedTests ?? [],
     report: result.report,
     costUsd: result.costUsd,
     durationMs: finishedAt.getTime() - startedAt.getTime(),
