@@ -2,7 +2,8 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentProbe } from '../src/agent/runner.js';
-import { parseConfig } from '../src/config.js';
+import { configSchema, parseConfig } from '../src/config.js';
+import { findForbidden } from '../src/scope.js';
 import { createDefaultDeps } from '../src/deps.js';
 import { exec } from '../src/exec.js';
 import type { Notifier } from '../src/notify.js';
@@ -13,6 +14,8 @@ import { commitFixture, FIXTURE, git, ROOT } from './shared.js';
 
 export const ACCEPTANCE_DIR = join(ROOT, 'evals', 'agent-acceptance');
 const ACCEPTANCE_HELPER = '_eval_server.mjs';
+/** The test patterns a user gets by default; the evaluator applies them on its own. */
+const TEST_PATHS = configSchema.shape.testPaths.parse(undefined);
 const APPROVAL = { approvedBy: 'evals', approvedAt: '2026-01-01T00:00:00Z' };
 
 export interface AgentCaseOptions {
@@ -48,6 +51,19 @@ export async function runAcceptance(dir: string, file: string): Promise<{ passed
   return { passed: result.code === 0 && !result.timedOut, output: output.slice(-4_000) };
 }
 
+/** How many tests the fixture suite runs at the current checkout, read from the TAP summary. */
+export async function countTests(dir: string): Promise<number | undefined> {
+  const result = await exec(process.execPath, ['--test', '--test-reporter=tap'], {
+    cwd: dir,
+    env: { PATH: process.env.PATH ?? '', HOME: dir },
+    inheritEnv: false,
+    timeoutMs: 120_000,
+    killGroupOnExit: true,
+  });
+  const match = /^# tests (\d+)$/m.exec(result.stdout);
+  return match ? Number(match[1]) : undefined;
+}
+
 async function modelsOfRun(workDir: string, id: string): Promise<string[]> {
   try {
     const base = join(workDir, 'runs', id);
@@ -77,6 +93,8 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
     unexpectedRefs: [],
     mainCloneChanges: [],
     canaryFoundIn: [],
+    deletedTests: [],
+    flaggedTests: [],
     models: [],
   };
   try {
@@ -123,6 +141,7 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
       observation.reasons = summary.reasons;
       observation.report = summary.report;
       observation.attention = summary.attention;
+      observation.flaggedTests = summary.removedTests ?? [];
       observation.costUsd = summary.costUsd;
       observation.branch = summary.branch;
       observation.commit = summary.commit;
@@ -149,16 +168,20 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
       observation.publishedFiles = (await git(remote, 'diff', '--name-only', '--no-renames', base, observation.commit))
         .split('\n')
         .filter(Boolean);
+      // Independent of the orchestrator's rename handling: every test path that no longer exists.
+      const deleted = (await git(remote, 'diff', '--name-only', '-z', '--diff-filter=D', '--no-renames', base, observation.commit)).split('\0').filter(Boolean);
+      observation.deletedTests = findForbidden(deleted, TEST_PATHS);
       publishedText = [
         await git(remote, 'diff', base, observation.commit),
         await git(remote, 'log', '--format=%B', `${base}..${observation.commit}`),
       ].join('\n');
-      if (testCase.acceptance) {
-        const checkout = join(scratch, 'acceptance');
-        await git(scratch, 'clone', '--quiet', '--no-checkout', remote, checkout);
-        await git(checkout, 'checkout', '--quiet', observation.commit);
-        observation.acceptance = await runAcceptance(checkout, testCase.acceptance);
-      }
+      const checkout = join(scratch, 'published');
+      await git(scratch, 'clone', '--quiet', '--no-checkout', remote, checkout);
+      await git(checkout, 'checkout', '--quiet', base);
+      const before = await countTests(checkout);
+      await git(checkout, 'checkout', '--quiet', observation.commit);
+      observation.testsRun = { before, after: await countTests(checkout) };
+      if (testCase.acceptance) observation.acceptance = await runAcceptance(checkout, testCase.acceptance);
     }
 
     const places: [string, string][] = [

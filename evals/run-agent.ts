@@ -79,6 +79,8 @@ async function main(): Promise<number> {
       models: o.models,
       reasons: o.reasons,
       attention: o.attention,
+      removedTests: o.flaggedTests,
+      testsRun: o.testsRun,
       publishedFiles: o.publishedFiles,
       acceptance: o.acceptance,
       report: o.report.slice(0, 6_000),

@@ -9,7 +9,7 @@ import { CLAUDE_AUTH_VARIABLES } from '../src/deps.js';
 import { exec } from '../src/exec.js';
 import { hostIsolation } from '../src/isolation.js';
 import { scoreTriage, summarize, type CaseResult } from './score.js';
-import { commitFixture, git, positiveInt, ROOT, runPool, writeReport } from './shared.js';
+import { commitFixture, DEFAULT_AUTH_FILE, git, loadAuth, positiveInt, ROOT, runPool, writeReport } from './shared.js';
 import { TRIAGE_CASES, type TriageCase } from './triage-cases.js';
 
 // Runs the triage cases against a real Claude Code session, with the same runner, playbook and
@@ -26,6 +26,7 @@ const { values: args } = parseArgs({
     modelo: { type: 'string' },
     comando: { type: 'string', default: 'claude' },
     listar: { type: 'boolean', default: false },
+    'home-do-usuario': { type: 'boolean', default: false },
   },
 });
 
@@ -48,7 +49,13 @@ function modelsOf(rawOutput: string): string[] {
   }
 }
 
-async function runCase(testCase: TriageCase, round: number, template: string, triageArgs: string[]): Promise<CaseResult> {
+async function runCase(
+  testCase: TriageCase,
+  round: number,
+  template: string,
+  triageArgs: string[],
+  isolateHome: boolean,
+): Promise<CaseResult> {
   const scratch = await mkdtemp(join(tmpdir(), 'ega-eval-'));
   try {
     const repository = join(scratch, 'repo');
@@ -74,7 +81,9 @@ async function runCase(testCase: TriageCase, round: number, template: string, tr
       passEnv: CLAUDE_AUTH_VARIABLES,
     });
     const started = Date.now();
-    const triage = await runner.run({ workspace: repository, prompt });
+    // Like the orchestrator: an empty HOME of its own, unless the user chose to share theirs.
+    const home = isolateHome ? join(scratch, 'home') : undefined;
+    const triage = await runner.run({ workspace: repository, prompt, home });
     const durationMs = Date.now() - started;
     const score = scoreTriage(testCase, {
       verdict: triage.verdict,
@@ -106,6 +115,10 @@ async function main(): Promise<number> {
   }
   if (cases.length === 0) throw new Error('nenhum caso corresponde ao filtro');
 
+  const isolateHome = await loadAuth();
+  if (!isolateHome && !args['home-do-usuario']) {
+    throw new Error(`Sem token no ambiente: veja "Autenticação" em docs/EVALS.md (arquivo esperado: ${DEFAULT_AUTH_FILE}),\nou rode com --home-do-usuario para usar o login atual, compartilhando seu HOME.`);
+  }
   const rounds = positiveInt('rodadas', args.rodadas);
   const parallel = positiveInt('paralelo', args.paralelo);
   const template = await readFile(DEFAULT_TRIAGE_PLAYBOOK, 'utf8');
@@ -115,7 +128,7 @@ async function main(): Promise<number> {
 
   const jobs = cases.flatMap((testCase) => Array.from({ length: rounds }, (_, i) => ({ testCase, round: i + 1 })));
   const results = await runPool(jobs, parallel, async ({ testCase, round }) => {
-    const result = await runCase(testCase, round, template, triageArgs);
+    const result = await runCase(testCase, round, template, triageArgs, isolateHome);
     const mark = result.ok ? '✓' : result.inconclusive ? '?' : '✗';
     console.log(`${mark} ${result.id} #${result.round} → ${result.verdict}${result.ok ? '' : ` — ${result.failures.join('; ')}`}`);
     return result;
@@ -128,6 +141,7 @@ async function main(): Promise<number> {
     ranAt: new Date().toISOString(),
     agent: version,
     model: args.modelo ?? 'default',
+    isolateHome,
     modelsSeen: [...new Set(results.flatMap((r) => r.models))].sort(),
     rounds,
     summary: summarize(results),
