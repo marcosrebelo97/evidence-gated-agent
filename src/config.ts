@@ -17,6 +17,57 @@ const commandSchema = z.object({
 
 export type CommandSpec = z.infer<typeof commandSchema>;
 
+/**
+ * Paths no commit may delete or rename away, whatever the request says: what identifies and
+ * licenses the project, how it is built and released, and the history of the database schema
+ * (a deleted migration breaks every database it was never applied to).
+ */
+export const DEFAULT_PROTECTED_PATHS = [
+  'README*',
+  'LICENSE*',
+  'COPYING*',
+  'NOTICE*',
+  'SECURITY*',
+  'CHANGELOG*',
+  'CODEOWNERS',
+  'CLAUDE.md',
+  'AGENTS.md',
+  '.gitignore',
+  '.gitattributes',
+  '.github/**',
+  '.husky/**',
+  '.claude/**',
+  '.gitmodules',
+  '.gitlab-ci.yml',
+  'Makefile',
+  'Dockerfile*',
+  'docker-compose*.yml',
+  'compose*.yml',
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lockb',
+  'Cargo.toml',
+  'Cargo.lock',
+  'go.mod',
+  'go.sum',
+  'pyproject.toml',
+  'poetry.lock',
+  'Pipfile.lock',
+  'requirements*.txt',
+  'Gemfile.lock',
+  'composer.lock',
+  'pom.xml',
+  'build.gradle*',
+  '**/prisma/schema.prisma',
+  '**/migrations/**',
+  '**/migration/**',
+  '**/db/migrate/**',
+  '**/alembic/versions/**',
+  '**/db/changelog/**',
+];
+
 const notifierSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('console') }),
   // The bot token is read from TELEGRAM_BOT_TOKEN, never from the config file.
@@ -95,6 +146,19 @@ export const configSchema = z.object({
       '.github/**',
       '.claude/**',
       'CLAUDE.md',
+      // An edited migration that some database already ran leaves schemas that differ silently.
+      '**/migrations/**',
+      '**/migration/**',
+      '**/db/migrate/**',
+      '**/alembic/versions/**',
+      '**/db/changelog/**',
+      '**/prisma/schema.prisma',
+      // Files that can switch tests off without touching a test file.
+      'pytest.ini',
+      'pyproject.toml',
+      'setup.cfg',
+      'conftest.py',
+      '.mocharc*',
     ]),
   /**
    * Give the agent, the setup and the gates a fresh, empty HOME per run. On by default:
@@ -117,6 +181,8 @@ export const configSchema = z.object({
       .array(z.string())
       .default(['-p', '--output-format', 'json', '--setting-sources', 'project', '--strict-mcp-config']),
     timeoutMs: z.number().int().positive().default(30 * 60_000),
+    /** How long the health probe waits before calling the agent unavailable. */
+    probeTimeoutMs: z.number().int().positive().default(60_000),
     /**
      * Variables the agent needs beyond the sandbox baseline. With isolateHome, ANTHROPIC_API_KEY
      * and CLAUDE_CODE_OAUTH_TOKEN are added automatically; other providers (Bedrock, Vertex) go here.
@@ -128,10 +194,79 @@ export const configSchema = z.object({
       .object({ name: z.string().min(1), email: z.string().min(3) })
       .default({ name: 'evidence-gated-agent', email: 'evidence-gated-agent@users.noreply.invalid' }),
   }),
+  /**
+   * A short read-only session before the agent: is this request a code change in this
+   * repository? Off by default. It uses `agent.command` with its own arguments, which should
+   * allow reading only.
+   */
+  triage: z
+    .object({
+      enabled: z.boolean().default(false),
+      args: z
+        .array(z.string())
+        .default([
+          '-p',
+          '--output-format',
+          'json',
+          '--setting-sources',
+          'project',
+          '--strict-mcp-config',
+          '--allowedTools',
+          'Read',
+          'Glob',
+          'Grep',
+        ]),
+      timeoutMs: z.number().int().positive().default(5 * 60_000),
+      playbook: z.string().min(1).optional(),
+    })
+    .default({
+      enabled: false,
+      args: ['-p', '--output-format', 'json', '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read', 'Glob', 'Grep'],
+      timeoutMs: 5 * 60_000,
+    }),
+  /**
+   * Test files, as glob patterns. Gates prove the suite is green, not that it still tests
+   * anything: an empty suite passes. A commit that deletes one of these files is always
+   * flagged to the reviewer; with `onTestRemoval: "reject"`, it is not published.
+   */
+  testPaths: z
+    .array(z.string().min(1))
+    .default(['**/test/**', '**/tests/**', '**/__tests__/**', '*.test.*', '*.spec.*', '*_test.*', '*_spec.*', 'test_*.*']),
+  onTestRemoval: z.enum(['flag', 'reject']).default('flag'),
+  /**
+   * Limits on the files a commit deletes. Deleting is allowed (dead code goes away), but every
+   * deletion is shown to the reviewer, and a commit is not published if it deletes a protected
+   * path, deletes more files than maxFiles (0 disables deletions), or deletes a file its
+   * report does not name.
+   */
+  deletions: z
+    .object({
+      maxFiles: z.number().int().min(0).max(1_000).default(10),
+      /** Replaces the default list: set it only to drop a default. To add paths, use extraProtectedPaths. */
+      protectedPaths: z.array(z.string().min(1)).default(DEFAULT_PROTECTED_PATHS),
+      /** Added to protectedPaths. */
+      extraProtectedPaths: z.array(z.string().min(1)).default([]),
+      requireExplanation: z.boolean().default(true),
+    })
+    .default({ maxFiles: 10, protectedPaths: DEFAULT_PROTECTED_PATHS, extraProtectedPaths: [], requireExplanation: true }),
   /** Re-run by the orchestrator after the agent finishes. Publication requires all of them green. */
   gates: z.array(commandSchema).min(1, 'at least one gate is required: nothing is published without evidence'),
   push: z.boolean().default(true),
+  /**
+   * How many times a request that ended as "failed" is attempted, counting the first. 1 keeps
+   * the original rule: nothing is retried without `retry <id>`. An outage is not an attempt.
+   */
+  maxAttempts: z.number().int().min(1).max(5).default(1),
   notifier: notifierSchema.default({ type: 'console' }),
+  /** Notices besides the outcome of each run. Both off by default. */
+  notices: z
+    .object({
+      /** One notice when a request starts being attended. */
+      started: z.boolean().default(false),
+      /** One notice, once, for a request that arrived and still waits for approval. */
+      awaitingApproval: z.boolean().default(false),
+    })
+    .default({ started: false, awaitingApproval: false }),
 });
 
 export type AgentConfig = z.infer<typeof configSchema>;
@@ -140,10 +275,12 @@ export type AgentConfig = z.infer<typeof configSchema>;
 export type ResolvedConfig = Omit<AgentConfig, 'workDir'> & {
   workDir: string;
   agent: AgentConfig['agent'] & { playbook: string };
+  triage: AgentConfig['triage'] & { playbook: string };
 };
 
 export const ORCHESTRATOR_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const DEFAULT_PLAYBOOK = join(ORCHESTRATOR_ROOT, 'playbook', 'agent-playbook.md');
+export const DEFAULT_TRIAGE_PLAYBOOK = join(ORCHESTRATOR_ROOT, 'playbook', 'triage-playbook.md');
 
 export function defaultWorkDir(repoPath: string, home = homedir()): string {
   const id = createHash('sha256').update(repoPath).digest('hex').slice(0, 8);
@@ -181,6 +318,10 @@ export function parseConfig(raw: unknown, baseDir: string): ResolvedConfig {
     agent: {
       ...config.agent,
       playbook: config.agent.playbook ? resolve(baseDir, config.agent.playbook) : DEFAULT_PLAYBOOK,
+    },
+    triage: {
+      ...config.triage,
+      playbook: config.triage.playbook ? resolve(baseDir, config.triage.playbook) : DEFAULT_TRIAGE_PLAYBOOK,
     },
   };
 }

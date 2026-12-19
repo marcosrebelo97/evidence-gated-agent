@@ -3,7 +3,7 @@ import { loadConfig } from './config.js';
 import { createDefaultDeps } from './deps.js';
 import { removeActiveContainers } from './container.js';
 import { killActiveChildren } from './exec.js';
-import { pollOnce, runnerPaths } from './pipeline.js';
+import { pollWithAlert, runnerPaths } from './pipeline.js';
 import { Ledger } from './state/ledger.js';
 import { acquireLock } from './state/lock.js';
 
@@ -30,7 +30,7 @@ async function main(): Promise<number> {
 
   switch (command) {
     case 'poll': {
-      const report = await pollOnce(await createDefaultDeps(config));
+      const report = await pollWithAlert(await createDefaultDeps(config));
       if (report.locked) return 0;
       const counts = report.processed.reduce<Record<string, number>>((acc, run) => {
         acc[run.outcome] = (acc[run.outcome] ?? 0) + 1;
@@ -43,6 +43,7 @@ async function main(): Promise<number> {
           pending: report.pending.length,
           invalid: report.invalid.length,
           recovered: report.recovered,
+          ...(report.outage ? { outage: report.outage } : {}),
         }),
       );
       return 0;

@@ -7,9 +7,10 @@ import { z } from 'zod';
  * ready     — gates green, push disabled by config
  * blocked   — agent judged the request ambiguous and asked questions
  * rejected  — agent declared success but the evidence did not confirm it
+ * out_of_scope — the request is not a code change in this repository
  * failed    — agent or infrastructure failure
  */
-export const OUTCOMES = ['published', 'ready', 'blocked', 'rejected', 'failed'] as const;
+export const OUTCOMES = ['published', 'ready', 'blocked', 'rejected', 'out_of_scope', 'failed'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 const entrySchema = z.object({
@@ -21,6 +22,13 @@ const entrySchema = z.object({
   finishedAt: z.string().optional(),
   reasons: z.array(z.string()).default([]),
   costUsd: z.number().optional(),
+  /** 1 on the first run; grows only when a failed request is attempted again. */
+  attempt: z.number().int().positive().default(1),
+  /**
+   * Set on a "failed" entry that left nothing behind and never reached the push, so attempting
+   * it again cannot repeat a partial effect. An interrupted run never has it.
+   */
+  retryable: z.boolean().optional(),
 });
 
 export type LedgerEntry = z.infer<typeof entrySchema>;
@@ -35,10 +43,11 @@ export interface FinishPatch {
   reasons: string[];
   costUsd?: number | undefined;
   commit?: string | undefined;
+  retryable?: boolean;
 }
 
 /**
- * Records every request ever started, so each one runs exactly once.
+ * Records every request ever started, so each one runs once, or up to maxAttempts when a failure is safe to repeat.
  * Writes are atomic (temp file + rename): a crash never leaves a half-written ledger.
  * Callers must hold the poll lock while mutating it.
  */
@@ -74,7 +83,50 @@ export class Ledger {
 
   async start(id: string, branch: string, now: Date): Promise<void> {
     if (this.entries.has(id)) throw new Error(`request ${id} is already in the ledger`);
-    this.entries.set(id, { id, status: 'running', branch, startedAt: now.toISOString(), reasons: [] });
+    this.entries.set(id, { id, status: 'running', branch, startedAt: now.toISOString(), reasons: [], attempt: 1 });
+    await this.persist();
+  }
+
+  /** A new attempt of a request that finished as "failed". Every other outcome is final. */
+  async restart(id: string, branch: string, now: Date): Promise<LedgerEntry> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new Error(`request ${id} is not in the ledger`);
+    if (entry.status !== 'failed' || !entry.retryable) {
+      throw new Error(`request ${id} finished as ${entry.status} and cannot be attempted again`);
+    }
+    const restarted: LedgerEntry = {
+      id,
+      status: 'running',
+      branch,
+      startedAt: now.toISOString(),
+      reasons: [],
+      attempt: entry.attempt + 1,
+    };
+    this.entries.set(id, restarted);
+    await this.persist();
+    return restarted;
+  }
+
+  /**
+   * Gives a running request back, as if this attempt had never started. Only for an outage of
+   * the infrastructure every request depends on: it says nothing about the request itself.
+   */
+  async release(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new Error(`request ${id} is not in the ledger`);
+    if (entry.status !== 'running') throw new Error(`request ${id} is not running`);
+    if (entry.attempt > 1) {
+      this.entries.set(id, {
+        ...entry,
+        status: 'failed',
+        attempt: entry.attempt - 1,
+        retryable: true,
+        finishedAt: entry.startedAt,
+        reasons: ['the previous attempt failed; the next one was given back because of an outage'],
+      });
+    } else {
+      this.entries.delete(id);
+    }
     await this.persist();
   }
 
@@ -89,6 +141,7 @@ export class Ledger {
       finishedAt: now.toISOString(),
       ...(patch.costUsd !== undefined ? { costUsd: patch.costUsd } : {}),
       ...(patch.commit !== undefined ? { commit: patch.commit } : {}),
+      ...(patch.status === 'failed' && patch.retryable ? { retryable: true } : {}),
     };
     this.entries.set(id, finished);
     await this.persist();

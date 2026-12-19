@@ -71,16 +71,51 @@ export interface Evidence {
   commitsAhead: number;
   dirtyFiles: string[];
   forbiddenTouched: string[];
+  /** Test files the commit deletes, and whether that alone prevents publication. */
+  removedTests: string[];
+  rejectRemovedTests: boolean;
+  /** Files the commit deletes (a rename is not a deletion). */
+  deletedFiles: string[];
+  /** Protected paths the commit deletes or renames away. */
+  protectedRemoved: string[];
+  /** Deleted files the agent's report does not name. */
+  unexplainedDeletions: string[];
+  /** 0 means the commit may not delete anything. */
+  maxDeletedFiles: number;
   gates: GateResult[];
+}
+
+/** Why the commit's deletions alone prevent publication. Empty when they are acceptable. */
+export function deletionProblems(e: Omit<Evidence, 'gates'>): string[] {
+  const problems: string[] = [];
+  if (e.protectedRemoved.length > 0) problems.push(`protected paths deleted or renamed: ${e.protectedRemoved.join(', ')}`);
+  if (e.deletedFiles.length > e.maxDeletedFiles) {
+    problems.push(
+      e.maxDeletedFiles === 0
+        ? `file deletion is disabled (deletions.maxFiles = 0): ${e.deletedFiles.join(', ')}`
+        : `${e.deletedFiles.length} files deleted, above the limit of ${e.maxDeletedFiles}`,
+    );
+  }
+  if (e.unexplainedDeletions.length > 0) {
+    problems.push(`deleted files the report does not explain: ${e.unexplainedDeletions.join(', ')}`);
+  }
+  return problems;
 }
 
 export type Decision =
   | { publish: true; outcome: 'approved'; reasons: [] }
-  | { publish: false; outcome: 'blocked' | 'failed' | 'rejected'; reasons: string[] };
+  | { publish: false; outcome: 'blocked' | 'out_of_scope' | 'failed' | 'rejected'; reasons: string[] };
 
 /** Gates only run when the cheaper evidence already points to a publishable branch. */
 export function gatesAreWorthRunning(e: Omit<Evidence, 'gates'>): boolean {
-  return e.declared === 'implemented' && e.commitsAhead > 0 && e.dirtyFiles.length === 0 && e.forbiddenTouched.length === 0;
+  return (
+    e.declared === 'implemented' &&
+    e.commitsAhead > 0 &&
+    e.dirtyFiles.length === 0 &&
+    e.forbiddenTouched.length === 0 &&
+    !(e.rejectRemovedTests && e.removedTests.length > 0) &&
+    deletionProblems(e).length === 0
+  );
 }
 
 /**
@@ -100,6 +135,14 @@ export function decide(e: Evidence): Decision {
     return { publish: false, outcome: 'blocked', reasons };
   }
 
+  if (e.declared === 'out_of_scope') {
+    const reasons = ['agent found that the request is not a code change in this repository'];
+    if (e.commitsAhead > 0) {
+      reasons.push(`agent declared out_of_scope but created ${e.commitsAhead} commit(s); nothing will be published`);
+    }
+    return { publish: false, outcome: 'out_of_scope', reasons };
+  }
+
   const reasons: string[] = [];
   if (e.commitsAhead === 0) reasons.push('agent declared implemented but there is no new commit');
   else if (!e.commit) reasons.push('the verified commit id was not recorded');
@@ -107,6 +150,10 @@ export function decide(e: Evidence): Decision {
     reasons.push(`uncommitted changes left in the agent repository (gates would not reflect the commit): ${e.dirtyFiles.join(', ')}`);
   }
   if (e.forbiddenTouched.length > 0) reasons.push(`forbidden paths touched: ${e.forbiddenTouched.join(', ')}`);
+  if (e.rejectRemovedTests && e.removedTests.length > 0) {
+    reasons.push(`test files removed (gates cannot vouch for what they no longer run): ${e.removedTests.join(', ')}`);
+  }
+  reasons.push(...deletionProblems(e));
   for (const gate of e.gates.filter((g) => !g.passed)) {
     reasons.push(`gate "${gate.name}" failed (${gate.timedOut ? 'timeout' : `exit ${gate.exitCode}`})`);
   }

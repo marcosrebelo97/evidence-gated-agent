@@ -42,16 +42,28 @@ export function buildPrompt(input: PromptInput): string {
     BRANCH: input.branch,
     BASE_REF: input.baseRef,
     REQUEST: formatRequest(input.request),
-    ATTACHMENTS:
-      input.attachments.length > 0 ? input.attachments.map((path) => `- ${path}`).join('\n') : '- (nenhum)',
+    ATTACHMENTS: listAttachments(input.attachments),
     CONTRACT_DIR: input.contractDir,
     STATUS_FILE: input.statusFile,
     REPORT_FILE: input.reportFile,
   };
 
-  return input.template.replace(PLACEHOLDER, (match, key: string) => {
+  return fill(input.template, values);
+}
+
+function fill(template: string, values: Record<string, string>): string {
+  return template.replace(PLACEHOLDER, (match, key: string) => {
     const value = values[key];
     if (value === undefined) throw new Error(`unknown placeholder ${match} in playbook`);
     return value;
   });
+}
+
+function listAttachments(attachments: readonly string[]): string {
+  return attachments.length > 0 ? attachments.map((path) => `- ${path}`).join('\n') : '- (nenhum)';
+}
+
+/** The triage sees the request and its attachments, and nothing about branches or the contract. */
+export function buildTriagePrompt(input: Pick<PromptInput, 'template' | 'request' | 'attachments'>): string {
+  return fill(input.template, { REQUEST: formatRequest(input.request), ATTACHMENTS: listAttachments(input.attachments) });
 }

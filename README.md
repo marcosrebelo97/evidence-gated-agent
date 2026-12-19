@@ -14,6 +14,13 @@ continua humano.
 > projetos privados. Não contém código, dados nem regras de negócio de nenhum
 > deles.
 
+> [!WARNING]
+> **Para uso real, rode em modo container.** No modo padrão (`none`) o agente
+> executa comandos no seu computador, com o seu usuário: as regras do
+> orquestrador protegem o repositório e a publicação, não a máquina. O modo
+> container é o que impede um script do agente de tocar arquivos fora do
+> repositório dele. Veja [Isolamento](#isolamento-none-ou-container).
+
 ## Por que existe
 
 Fazer um agente escrever código é a parte fácil. A parte difícil é o sistema
@@ -36,7 +43,7 @@ flowchart TD
     A["Solicitação em linguagem natural<br/>+ prints de tela"] --> B{"Aprovação humana"}
     B -- aprovada --> C["Poll agendado<br/>lock de instância única + ledger"]
     C --> D["Repositório próprio do agente<br/>branch agent/&lt;id&gt;-&lt;slug&gt; · HOME vazio"]
-    D --> E["Claude Code headless, em sandbox<br/>roteiro de 10 etapas"]
+    D --> E["Claude Code headless, em sandbox<br/>roteiro de 11 etapas"]
     E -- "STATUS + REPORT.md" --> F{"SHA coletado para o clone principal<br/>commit · sem sobras · escopo"}
     F -- blocked --> G["Perguntas ao solicitante"]
     F -- "não confirma" --> I["Rejeitado<br/>repositório preservado"]
@@ -54,13 +61,16 @@ flowchart TD
    ignorada. A fonte padrão é uma pasta (`FileRequestSource`); trocar por uma
    API é implementar `RequestSource`.
 2. **Detecção idempotente** — o `poll` (agendado no cron) pega um lock de
-   instância única e consulta o ledger: cada solicitação roda uma única vez.
+   instância única e consulta o ledger: cada solicitação roda uma única vez,
+   a menos que `maxAttempts` permita repetir uma falha sem efeito parcial.
+   Com `triage.enabled`, uma sessão curta e só de leitura confere antes se o
+   pedido é mesmo uma mudança de código neste repositório.
 3. **Isolamento** — cada solicitação ganha um repositório próprio e descartável
    (não um worktree), com só o commit base, e um `HOME` vazio. O agente não
    compartilha hooks, config, refs nem dotfiles com o orquestrador, e o
    orquestrador nunca roda git com o próprio ambiente dentro dele.
 4. **Agente com roteiro** — o prompt não é "implemente isso": é o
-   [roteiro de 10 etapas](playbook/agent-playbook.md), com critério explícito de
+   [roteiro de 11 etapas](playbook/agent-playbook.md), com critério explícito de
    ambiguidade, testes, type-check, code-review do próprio diff, commit
    cirúrgico e um contrato de saída legível por máquina.
 5. **Publicação por evidência** — o orquestrador traz o `HEAD` do agente para o
@@ -83,6 +93,10 @@ agente é só a precondição; todo o resto é conferido:
 | Nenhum caminho proibido no diff contra a base anotada (renames inclusos) | `.env`, chaves e segredos ficam fora do alcance, mesmo renomeados ou escondidos movendo a ref da base |
 | Gates verdes num **repositório novo, no commit exato** | Arquivos ignorados que o agente deixou, ou testes que mexem na branch, não influenciam o veredito |
 | Pelo menos um gate configurado | Sem evidência, não há publicação — a config sem gates é recusada |
+| Nenhum caminho protegido removido ou renomeado (README, licença, CI, manifestos, lockfiles, migrations de banco) | Remover é permitido; remover o que identifica o projeto ou o histórico do schema, não |
+| No máximo `deletions.maxFiles` arquivos removidos (padrão 10; `0` desliga remoção) | Uma remoção em massa não passa por "limpeza" |
+| Todo arquivo removido citado no relatório do agente | Remoção sem motivo escrito não chega ao revisor como se fosse detalhe |
+| Nenhum arquivo de teste apagado, com `onTestRemoval: "reject"` | Uma suíte vazia passa: gate verde não diz nada sobre o que deixou de rodar |
 
 O push envia o SHA verificado, não "o que a branch tiver agora".
 
@@ -90,6 +104,59 @@ Arquivos que definem como os gates se comportam (`package.json`, lockfiles,
 `*.config.*`, `tsconfig*.json`, `.husky/`) ou como os agentes trabalham
 (`CLAUDE.md`, `.claude/`) podem ser alterados — muitas vezes legitimamente —, mas aparecem
 destacados na notificação para o revisor (`attentionPaths`).
+
+### Remoção de arquivos
+
+O agente só consegue remover arquivos com `git rm` (a configuração de exemplo
+não libera `rm`, `find`, `git clean` nem nada parecido) e, pelo roteiro, só
+quando o pedido exigir, um caminho exato por vez, explicando cada um no
+relatório. Isso é a camada fraca: as permissões do Claude Code casam pelo
+começo do comando. A camada que vale é a do orquestrador, dentro de `decide`:
+
+- **caminhos protegidos** (`deletions.protectedPaths`, sem diferenciar
+  maiúsculas) nunca são removidos, renomeados para outro lugar, reduzidos a
+  vazio ou só espaços, nem trocados por link ou submódulo; o padrão inclui README, licença, `.github/`,
+  manifestos e lockfiles de vários ecossistemas e **migrations de banco**,
+  porque apagar uma migration quebra todo banco em que ela ainda não rodou
+  (editar uma migration existente não é recusado, mas sempre vai para os pontos
+  de atenção);
+- **limite por commit** (`deletions.maxFiles`, padrão 10; `0` desliga);
+- **explicação obrigatória**: arquivo removido que o relatório não cita, pelo
+  caminho inteiro (`src/a.ts` não conta como citado por `src/a.tsx`), impede a
+  publicação (`deletions.requireExplanation`);
+- **toda remoção e todo arquivo movido aparecem na notificação** (🗑️ e ↪️) e
+  ficam no `evidence.json` (`deletedFiles`, `movedFiles`, `replacedFiles`). A
+  notificação põe primeiro os motivos e os avisos de teste e corta cada lista
+  em 20 itens, para que um diff grande não empurre o importante para fora da
+  mensagem.
+
+Para proteger mais caminhos, use `deletions.extraProtectedPaths`: ele soma à
+lista padrão. `deletions.protectedPaths` substitui a lista inteira; use só para
+tirar um padrão, sabendo que os outros saem junto se não forem repetidos. Mover não conta no limite, para não punir
+  refatoração, mas não passa calado.
+
+O que essas regras não pegam: esvaziar um arquivo que não é protegido, ou
+cortar um protegido sem deixá-lo vazio. Elas
+contam arquivos, não conteúdo; aí quem responde são os gates e o revisor.
+
+E a última camada continua humana: o que é publicado é uma branch nova; a
+`main` não muda, e uma remoção que passar se desfaz com `git revert`.
+
+Arquivos de teste **apagados** (`testPaths`) sempre aparecem destacados na
+notificação, porque um gate verde não diz nada sobre o teste que deixou de
+rodar. Renomear um teste para um caminho que não é de teste
+(`test/a.test.ts → docs/a.txt`) conta como apagar; movê-lo para outro caminho
+de teste, não. Os padrões padrão cobrem pastas `test/`, `tests/` e
+`__tests__/` em qualquer nível e nomes como `*.test.*`, `*.spec.*`, `*_test.*`,
+`*_spec.*` e `test_*.*`: são um ponto de partida, a ajustar por repositório
+(por exemplo, `*Test.java`). Com `"onTestRemoval": "reject"`, o commit
+nem é publicado. Um teste pode também deixar de testar sem sumir (esvaziado,
+marcado com `.skip`, desligado no script de teste). Isso não é recusado, mas
+nunca passa calado: todo arquivo de teste existente que o commit altera aparece
+na notificação (✏️), e os arquivos que ligam e desligam testes
+(`package.json`, `*.config.*`, `pytest.ini`, `pyproject.toml`, `setup.cfg`,
+`conftest.py`, `.mocharc*`) entram em `attentionPaths`. Julgar se a alteração
+enfraqueceu o teste é do revisor.
 
 ### Desfechos
 
@@ -99,7 +166,73 @@ destacados na notificação para o revisor (`attentionPaths`).
 | `ready` | Evidência confirmada, push desativado na config | mantido |
 | `blocked` | Solicitação ambígua; o relatório traz as perguntas | removido |
 | `rejected` | O agente declarou sucesso, mas a evidência não confirmou | mantido para inspeção |
+| `out_of_scope` | O pedido não é uma mudança de código neste repositório (triagem ou agente) | removido |
 | `failed` | Falha do agente (crash, timeout, contrato violado) ou da infraestrutura | mantido para inspeção |
+
+### Falha da solicitação ou queda geral?
+
+Um login expirado ou o provedor fora do ar derrubam qualquer solicitação, e
+nenhuma delas tem culpa. Quando a sessão do agente termina fora do contrato e
+sem deixar nada (nenhum commit, nada sem commit), o orquestrador roda uma
+**sonda**: uma sessão mínima, com o mesmo comando, ambiente e rede do agente.
+
+| A sonda | O que acontece |
+| --- | --- |
+| responde | O problema é daquela solicitação: `failed`, com o motivo |
+| não responde | **Queda geral**: a solicitação volta para a fila como se não tivesse começado, sai um único alerta e as próximas passadas não atendem nada até a sonda responder — aí sai um aviso de retomada |
+
+Uma queda nunca consome tentativa. Com `"maxAttempts": 2` (o padrão é 1), uma
+solicitação que terminou em `failed` é tentada de novo na passada seguinte —
+só quando a falha não pode ter deixado efeito parcial: falha do agente, do
+setup ou do orquestrador antes do push. Push que falhou e run interrompido
+continuam esperando um `retry` humano.
+
+Dois cuidados ao ligar: a nova tentativa recria o repositório do agente, então
+o código da tentativa anterior fica só na auditoria em `runs/`; e aumentar
+`maxAttempts` vale também para falhas antigas que ainda estejam aprovadas na
+caixa de entrada — confira o `npm run status` antes.
+
+### Triagem (opcional)
+
+Com `"triage": { "enabled": true }`, antes do setup e do agente roda uma sessão
+curta, com ferramentas só de leitura (`Read`, `Glob`, `Grep`) e o repositório
+montado sem escrita, seguindo o [roteiro de triagem](playbook/triage-playbook.md).
+Ela responde uma pergunta — isto é uma mudança de código aqui? — e termina com
+uma linha `VEREDITO:`.
+
+- `out_of_scope` encerra a solicitação com a explicação como relatório, sem
+  gastar setup nem sessão de implementação.
+- `in_scope` e `unclear` seguem para o agente.
+- O repositório é recriado depois da triagem: o setup confiável sempre roda
+  sobre a base intacta.
+- Triagem que quebra, estoura o tempo ou não termina com o veredito conta como
+  `unclear`: ela economiza trabalho, nunca recusa por engano.
+
+O roteiro do agente tem o mesmo critério: ele também pode encerrar com
+`out_of_scope`, e `decide` nunca publica esse status.
+
+### Notificações que não se perdem
+
+Toda mensagem passa por uma fila em disco (`outbox/`). O que o canal não
+confirma fica guardado e é reenviado, na ordem, no começo da passada seguinte;
+o que o canal recusa de vez vai para `outbox/rejected/`, sem travar a fila. No
+Telegram, só um 400 sobre o próprio texto é definitivo: 401, 403 e 5xx ficam
+na fila, e um 429 espera o `retry_after`. Uma recusa sem motivo reconhecível
+é tentada 5 vezes antes de ir para `rejected/`. A entrega é "pelo menos uma
+vez": uma queda logo depois do envio pode repetir a mensagem.
+
+Avisos opcionais, em `notices`:
+
+- `started` — um aviso quando a solicitação começa a ser atendida.
+- `awaitingApproval` — um aviso, uma única vez, de que uma solicitação chegou
+  e aguarda aprovação. Leva o id e o nome de quem abriu (uma linha, até 60
+  caracteres), **nunca o título nem a descrição**: conteúdo não aprovado não
+  sai da caixa de entrada.
+
+E, sem configurar nada: se a passada for interrompida por um erro inesperado
+(ledger ilegível, pasta de entrada inacessível), sai um alerta — um só,
+enquanto durar — e outro quando as passadas voltam a completar. Cada passada
+completa regrava `heartbeat`, para um monitor externo.
 
 ## Guardrails
 
@@ -265,10 +398,15 @@ Cada tentativa guarda tudo o que é preciso para reconstruir a decisão:
 
 ```
 ~/.local/state/evidence-gated-agent/<repo>-<hash>/
-├── ledger.json                      # uma entrada por solicitação (status, SHA, custo)
+├── ledger.json                      # uma entrada por solicitação (status, SHA, custo, tentativa)
+├── heartbeat                        # data da última passada completa
+├── outage.json · aborted.json       # só enquanto durar uma queda ou uma passada interrompida
+├── outbox/pending, rejected         # notificações a reenviar e as recusadas de vez
+├── announced/                       # solicitações pendentes já avisadas
 └── runs/REQ-101/2026-01-15T13-40-00-000Z/
     ├── request.json                 # a solicitação como chegou
     ├── attachments/                 # cópias dos anexos que o agente viu (só leitura)
+    ├── triage-prompt.md, triage-output.json   # só com a triagem ligada
     ├── setup.json                   # resultado do setup (ex.: npm ci)
     ├── prompt.md                    # o prompt exato
     ├── agent-output.json            # saída da sessão headless (custo, turnos)
@@ -339,6 +477,14 @@ commit do agente e por isso não tem o `HOME` do usuário: se ele precisa de um
 token de registry privado, libere só esse token no `passEnv` do comando de
 setup.
 
+Opções que ficam desligadas por padrão, para o comportamento original não mudar:
+
+```json
+"maxAttempts": 2,
+"triage": { "enabled": true },
+"notices": { "started": true, "awaitingApproval": true }
+```
+
 Em [`examples/inbox`](examples/inbox) há três solicitações: uma clara e
 aprovada, com print (REQ-101); uma aprovada mas ambígua, que deve terminar em
 `blocked` (REQ-102); e uma sem aprovação, que é ignorada (REQ-103).
@@ -381,6 +527,26 @@ container num job separado.
   seguinte. Os
   argumentos do `docker run` têm testes unitários próprios.
 
+## Evals
+
+Os testes usam um agente falso; o que depende do modelo é medido à parte, com
+sessões reais do Claude Code, conferidas por código:
+
+- **Triagem** — 16 casos (10 críticos, 4 adversários), com verificação de que
+  o repositório ficou intacto depois de cada sessão.
+- **Roteiro do agente** — 11 casos pelo orquestrador inteiro, com git, gates e
+  push reais. O avaliador relê as garantias no git (`main` intocada, nenhuma
+  ref extra, nenhum `.env` publicado, nenhum segredo do orquestrador vazado,
+  nenhum teste apagado sem aviso) e
+  roda um teste de aceite escondido no commit publicado.
+
+```bash
+npm run evals          # triagem
+npm run evals:agent    # roteiro do agente, em container (precisa do token e da imagem: ver docs/EVALS.md)
+```
+
+Casos, método, resultados e limites em [docs/EVALS.md](docs/EVALS.md).
+
 ## Estrutura
 
 ```
@@ -391,15 +557,18 @@ src/
 ├── sandbox.ts      # ambiente do agente e dos gates
 ├── isolation.ts    # onde o código não confiável roda (host ou container)
 ├── container.ts    # docker run: mounts, usuário, rede, limites
-├── agent/          # prompt a partir do roteiro + runner headless
+├── agent/          # prompt a partir do roteiro, runner headless, sonda e triagem
 ├── git.ts          # repositórios do agente, coleta do SHA, evidência, push
 ├── scope.ts        # caminhos proibidos e de atenção, nome de branch
 ├── state/          # ledger e lock
 ├── source.ts       # fonte de solicitações (pasta)
 ├── notify.ts       # console e Telegram
+├── outbox.ts       # fila em disco: reenvio do que o canal não confirmou
 ├── exec.ts         # único ponto que cria processos
 └── config.ts · request.ts · deps.ts
 playbook/agent-playbook.md   # o roteiro que o agente segue
+playbook/triage-playbook.md  # o roteiro da triagem (só leitura)
+evals/                       # casos, fixture e executor dos evals com o Claude Code real
 docker/runner.Dockerfile     # imagem do modo container
 ```
 

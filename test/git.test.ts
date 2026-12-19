@@ -419,3 +419,32 @@ describe('packOfBundle', () => {
     expect(() => packOfBundle(Buffer.from('no header'), head)).toThrow(/no header/);
   });
 });
+
+describe('removals (real git)', () => {
+  it('tells deleted, moved, blanked, linked and edited files apart, with awkward names', async () => {
+    const names = ['README.md', 'LICENSE', 'NOTICE', 'gone *?[.ts', 'a b.ts', 'big.txt', 'move me.ts', 'linked.md'];
+    for (const name of names) await writeFile(join(fixture.clone, name), `${name}\n${'x'.repeat(name === 'big.txt' ? 1_000 : 10)}\n`);
+    git(fixture.clone, 'add', '--force', ...names);
+    git(fixture.clone, 'commit', '--quiet', '-m', 'files');
+    const before = git(fixture.clone, 'rev-parse', 'HEAD').trim();
+
+    await writeFile(join(fixture.clone, 'README.md'), '\n');
+    await writeFile(join(fixture.clone, 'LICENSE'), '   \n\t\n');
+    await writeFile(join(fixture.clone, 'NOTICE'), '');
+    await writeFile(join(fixture.clone, 'a b.ts'), 'still code\n');
+    await writeFile(join(fixture.clone, 'big.txt'), `${' '.repeat(300)}x\n`);
+    await rm(join(fixture.clone, 'gone *?[.ts'));
+    await rename(join(fixture.clone, 'move me.ts'), join(fixture.clone, 'moved.ts'));
+    await rm(join(fixture.clone, 'linked.md'));
+    await symlink('/dev/null', join(fixture.clone, 'linked.md'));
+    git(fixture.clone, 'add', '--all');
+    git(fixture.clone, 'commit', '--quiet', '-m', 'changes');
+    const after = git(fixture.clone, 'rev-parse', 'HEAD').trim();
+
+    const removals = await ops.removals(before, after);
+    expect(removals.deleted).toEqual(['gone *?[.ts']);
+    expect(removals.renamed).toEqual([{ from: 'move me.ts', to: 'moved.ts' }]);
+    expect([...removals.replaced].sort()).toEqual(['LICENSE', 'NOTICE', 'README.md', 'linked.md']);
+    expect([...removals.modified].sort()).toEqual(['a b.ts', 'big.txt']);
+  });
+});

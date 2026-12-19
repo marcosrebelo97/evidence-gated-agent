@@ -38,7 +38,8 @@ describe('buildPrompt with the bundled playbook', () => {
     const template = await readFile(DEFAULT_PLAYBOOK, 'utf8');
     const prompt = buildPrompt({ ...base, template });
     expect(prompt).toContain('Critério de ambiguidade');
-    expect(prompt).toMatch(/`implemented`, `blocked` ou `failed`/);
+    expect(prompt).toContain('Critério de escopo');
+    expect(prompt).toMatch(/`implemented`, `blocked`, `out_of_scope` ou `failed`/);
     expect(prompt).toContain('nunca `git add -A`');
   });
 });

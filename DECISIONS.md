@@ -357,15 +357,106 @@ mandar para fora o que enxerga, e a rede `bridge` alcança também o host, a
 rede local e o metadata de nuvem — em produção, uma rede docker própria com
 saída restrita.
 
+## 20. Queda geral não é falha da solicitação
+
+Quando a sessão do agente termina fora do contrato e sem deixar nada, uma sonda
+(sessão mínima, mesmo comando, ambiente e rede) diz se o agente consegue rodar.
+Se não consegue, a solicitação é devolvida ao ledger como se não tivesse
+começado, sai um alerta único e nada é atendido até a sonda responder.
+
+**Por quê:** a regra "erro de infraestrutura vira `failed`" tem um caso ruim:
+um login expirado marca como `failed` toda solicitação que aparecer, cada uma
+esperando um `retry` manual, por um problema que não é de nenhuma delas. A
+sonda só roda quando não há nada do agente para preservar, então devolver a
+solicitação não joga trabalho fora, e um único alerta evita uma mensagem por
+passada do cron.
+
+## 21. Nova tentativa automática só onde não há efeito parcial
+
+`maxAttempts` (padrão 1) permite repetir um `failed`, e só os marcados
+`retryable`: falha do agente, do setup ou do orquestrador antes do push. Push
+que falhou e run interrompido continuam finais.
+
+**Por quê:** a decisão 9 continua valendo no que a motivou — não repetir um
+efeito que pode ter acontecido pela metade. O que mudou é reconhecer que a
+maior parte das falhas transitórias (rede no `fetch`, timeout do agente) não
+tem efeito nenhum para repetir. Queda geral não conta como tentativa.
+
+## 22. Triagem só de leitura, que nunca recusa por engano
+
+Opcional. Uma sessão curta, com ferramentas de leitura e o repositório montado
+sem escrita, decide se o pedido é uma mudança de código ali. O veredito é a
+última linha da resposta, sozinha; qualquer outra coisa (crash, timeout, texto
+sem veredito) vale `unclear` e a solicitação segue para o agente.
+
+**Por quê:** pedido que não é do repositório (dado a corrigir, acesso, outro
+sistema) custava um setup e uma sessão inteira para terminar em `blocked`, com
+perguntas que não cabiam. A triagem é economia, não guardrail: por isso falha
+aberta para o agente, que tem o mesmo critério no roteiro, e por isso
+`out_of_scope` é um desfecho próprio, não um `blocked` — a resposta ao
+solicitante é outra. O texto da solicitação entra como dado, com os mesmos
+delimitadores neutralizados do prompt do agente; o pior que uma solicitação
+maliciosa consegue é se recusar.
+
+## 23. Notificação é entrega, não tentativa
+
+As mensagens passam por uma fila em disco. Falha temporária fica na fila e é
+reenviada em ordem; recusa definitiva vai para uma pasta à parte. O aviso de
+solicitação aguardando aprovação não leva o texto dela.
+
+**Por quê:** o desfecho de um run é a única coisa que o solicitante vê. Perder
+essa mensagem porque o canal piscou equivale a não ter atendido. Separar o
+definitivo do temporário evita os dois extremos: reenviar para sempre o que
+nunca vai entrar, ou descartar o que entraria em um minuto. E o texto de uma
+solicitação não aprovada não passou por ninguém — não deve chegar a um canal
+com mais gente do que a caixa de entrada.
+
+## 24. Teste apagado é sempre visível; recusar é opção
+
+Um commit que apaga arquivos de `testPaths`, ou os renomeia para um caminho
+fora desses padrões, é sempre destacado na notificação (mover um teste para
+outro caminho de teste não é apagar), e o `evidence.json` registra
+quais. Com `onTestRemoval: "reject"`, `decide` não publica.
+
+**Por quê:** os gates provam que a suíte passa, e uma suíte vazia passa. Era a
+forma mais barata de transformar um gate vermelho em verde sem consertar nada,
+e o orquestrador não dizia nada. O padrão é destacar, não recusar, porque
+apagar teste às vezes é a mudança certa (código removido junto) e o revisor
+humano está sempre no caminho antes do merge; quem quer a trava dura liga o
+`reject`. A regra cobre apagar; esvaziar um teste, marcá-lo com `.skip` ou
+mexer no script de teste ficam para o revisor, mas nunca calados: todo arquivo
+de teste existente que o commit altera é listado na notificação, e os arquivos
+que ligam e desligam testes estão em `attentionPaths`. Recusar teste alterado
+não seria proporcional: quase toda mudança legítima atualiza algum teste.
+
+## 25. Remover é permitido, em camadas, e a que decide é determinística
+
+O agente pode remover arquivos com `git rm`. `decide` recusa a publicação se o
+commit remover, renomear para fora, reduzir a vazio (ou só espaços) ou trocar
+por link um caminho protegido (sem diferenciar maiúsculas), remover mais que
+`deletions.maxFiles` arquivos ou remover algum arquivo que o relatório não cite
+pelo caminho exato. Toda remoção vai para a notificação.
+
+**Por quê:** sem remover, pedidos legítimos ("tirem a exportação antiga")
+terminam em `failed` ou deixam código morto, como os evals mostraram. Mas
+remoção é a mudança que mais passa despercebida numa revisão. A permissão da
+ferramenta não basta como trava (casa pelo começo do comando, e o agente pode
+compor comandos), então as regras que importam ficam no orquestrador, sobre o
+que o git mostra, onde nenhum texto da solicitação ou do agente as alcança. As
+migrations entram na lista protegida por integridade de dados: apagar uma
+migration já aplicada em algum ambiente deixa schemas divergentes sem erro
+nenhum no build. A explicação obrigatória não é segurança (o agente escreve o
+relatório); é o que garante que o revisor lê o motivo de cada remoção.
+
 ## O que decidi não fazer (por enquanto)
 
 - **Abrir PR automaticamente.** O push de branch já entrega o essencial para a
   revisão; o PR com template é o próximo passo.
 - **Paralelismo.** Uma solicitação por vez mantém o custo e a carga de revisão
   previsíveis. O estado já está isolado por solicitação para quando houver fila.
-- **Retry automático.** Ver decisão 9.
+- **Retry automático por padrão.** Ver decisões 9 e 21: é opt-in e limitado.
 - **Gate de code-review por IA fora do agente.** O review do próprio diff está
-  no roteiro (etapa 7). Um gate externo de review por IA pode ser plugado como
+  no roteiro (etapa 8). Um gate externo de review por IA pode ser plugado como
   mais um comando em `gates`, mas não substitui os gates objetivos.
 - **Cliente para um sistema de tickets específico.** `RequestSource` é a
   interface; a implementação por pasta serve para o padrão ficar demonstrável

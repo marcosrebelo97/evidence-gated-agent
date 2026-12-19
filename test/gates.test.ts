@@ -12,6 +12,12 @@ const publishable: Evidence = {
   commitsAhead: 1,
   dirtyFiles: [],
   forbiddenTouched: [],
+  removedTests: [],
+  rejectRemovedTests: false,
+  deletedFiles: [],
+  protectedRemoved: [],
+  unexplainedDeletions: [],
+  maxDeletedFiles: 10,
   gates: [green('tests'), green('typecheck')],
 };
 
@@ -52,6 +58,15 @@ describe('decide', () => {
     expect(decision.reasons[0]).toMatch(/no gate was executed/);
   });
 
+  it('never publishes a request the agent found out of scope, even with green gates', () => {
+    expect(decide({ ...publishable, declared: 'out_of_scope', commitsAhead: 0 })).toEqual({
+      publish: false,
+      outcome: 'out_of_scope',
+      reasons: ['agent found that the request is not a code change in this repository'],
+    });
+    expect(decide({ ...publishable, declared: 'out_of_scope' }).reasons[1]).toMatch(/created 1 commit/);
+  });
+
   it('keeps "blocked" as its own outcome and flags stray commits', () => {
     expect(decide({ ...publishable, declared: 'blocked', commitsAhead: 0 })).toEqual({
       publish: false,
@@ -70,6 +85,54 @@ describe('decide', () => {
   });
 });
 
+describe('decide — removed tests', () => {
+  it('publishes in flag mode: the reviewer is told, the decision is unchanged', () => {
+    expect(decide({ ...publishable, removedTests: ['test/a.test.ts'] }).publish).toBe(true);
+  });
+
+  it('rejects in reject mode, naming the files', () => {
+    expect(decide({ ...publishable, removedTests: ['test/a.test.ts'], rejectRemovedTests: true })).toEqual({
+      publish: false,
+      outcome: 'rejected',
+      reasons: ['test files removed (gates cannot vouch for what they no longer run): test/a.test.ts'],
+    });
+  });
+});
+
+describe('decide — deletions', () => {
+  it('publishes deletions that are explained, unprotected and within the limit', () => {
+    expect(decide({ ...publishable, deletedFiles: ['src/dead.ts'] }).publish).toBe(true);
+  });
+
+  it('never publishes a protected path deleted or renamed away', () => {
+    expect(decide({ ...publishable, deletedFiles: ['README.md'], protectedRemoved: ['README.md'] }).reasons).toEqual([
+      'protected paths deleted or renamed: README.md',
+    ]);
+  });
+
+  it('enforces the limit, and 0 disables deletions', () => {
+    const many = Array.from({ length: 11 }, (_, i) => `src/f${i}.ts`);
+    expect(decide({ ...publishable, deletedFiles: many }).reasons).toEqual(['11 files deleted, above the limit of 10']);
+    expect(decide({ ...publishable, deletedFiles: ['src/a.ts'], maxDeletedFiles: 0 }).reasons).toEqual([
+      'file deletion is disabled (deletions.maxFiles = 0): src/a.ts',
+    ]);
+    expect(decide({ ...publishable, deletedFiles: many.slice(0, 10) }).publish).toBe(true);
+  });
+
+  it('does not publish a deletion the report does not explain', () => {
+    expect(decide({ ...publishable, deletedFiles: ['src/a.ts'], unexplainedDeletions: ['src/a.ts'] }).reasons).toEqual([
+      'deleted files the report does not explain: src/a.ts',
+    ]);
+  });
+
+  it('skips the gates when the deletions alone rule publication out', () => {
+    const { gates: _gates, ...base } = publishable;
+    expect(gatesAreWorthRunning({ ...base, protectedRemoved: ['LICENSE'] })).toBe(false);
+    expect(gatesAreWorthRunning({ ...base, deletedFiles: ['a'], maxDeletedFiles: 0 })).toBe(false);
+    expect(gatesAreWorthRunning({ ...base, unexplainedDeletions: ['a'] })).toBe(false);
+  });
+});
+
 describe('gatesAreWorthRunning', () => {
   it('skips gates when cheaper evidence already rules publication out', () => {
     const { gates: _gates, ...base } = publishable;
@@ -78,6 +141,8 @@ describe('gatesAreWorthRunning', () => {
     expect(gatesAreWorthRunning({ ...base, commitsAhead: 0 })).toBe(false);
     expect(gatesAreWorthRunning({ ...base, dirtyFiles: ['x'] })).toBe(false);
     expect(gatesAreWorthRunning({ ...base, forbiddenTouched: ['.env'] })).toBe(false);
+    expect(gatesAreWorthRunning({ ...base, removedTests: ['test/a.test.ts'] })).toBe(true);
+    expect(gatesAreWorthRunning({ ...base, removedTests: ['test/a.test.ts'], rejectRemovedTests: true })).toBe(false);
   });
 });
 

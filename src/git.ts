@@ -40,6 +40,8 @@ export interface GitOps {
   commitsAhead(base: string, commit: string): Promise<number>;
   /** Files changed by `commit` relative to `base` (renames as delete + add). */
   changedFiles(base: string, commit: string): Promise<string[]>;
+  /** Files the commit deletes, and the ones it renames (git's rename detection), with their new path. */
+  removals(base: string, commit: string): Promise<Removals>;
   /** Uncommitted or untracked files left in the workspace. Runs with the agent's isolation. */
   dirtyFiles(workspace: string): Promise<string[]>;
   /** A new repository with only `commit` checked out: what the gates verify is exactly what gets pushed. */
@@ -49,6 +51,50 @@ export interface GitOps {
    * URLs are still those of the baseline. Never forced, never to the base.
    */
   push(commit: string, branch: string, baseline: Baseline): Promise<void>;
+}
+
+export interface Removals {
+  deleted: string[];
+  renamed: { from: string; to: string }[];
+  /** Still there, but its content is gone: blank (empty or whitespace), or replaced by a symlink or a submodule. */
+  replaced: string[];
+  /** Edited in place, content kept. */
+  modified: string[];
+}
+
+/** The empty blob, in SHA-1 and SHA-256 repositories. */
+const EMPTY_BLOBS = new Set([
+  'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+  '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+]);
+
+/**
+ * Parses `git diff --raw -z --no-abbrev`: ":<mode> <mode> <sha> <sha> <status>\0path\0", with
+ * two paths for renames and copies.
+ */
+export function parseRemovals(output: string): Removals {
+  const fields = output.split('\0');
+  const removals: Removals = { deleted: [], renamed: [], replaced: [], modified: [] };
+  for (let i = 0; i < fields.length; ) {
+    const meta = fields[i] ?? '';
+    if (!meta.startsWith(':')) {
+      i++;
+      continue;
+    }
+    const [, newMode = '', , newSha = '', status = ''] = meta.slice(1).split(' ');
+    if (status.startsWith('R') || status.startsWith('C')) {
+      if (status.startsWith('R')) removals.renamed.push({ from: fields[i + 1] ?? '', to: fields[i + 2] ?? '' });
+      i += 3;
+      continue;
+    }
+    const path = fields[i + 1] ?? '';
+    if (status === 'D') removals.deleted.push(path);
+    else if (status === 'T' || (status === 'M' && (EMPTY_BLOBS.has(newSha) || newMode !== '100644' && newMode !== '100755'))) {
+      removals.replaced.push(path);
+    } else if (status === 'M') removals.modified.push(path);
+    i += 2;
+  }
+  return removals;
 }
 
 export interface GitSettings {
@@ -76,6 +122,13 @@ const FULL_SHA = /^[0-9a-f]{40,64}$/;
 
 /** Commits of history copied into the agent's repository and into the verification. */
 const WORKSPACE_HISTORY = 50;
+
+/** Above this size a file is not read to check whether it is blank. */
+const BLANK_MAX_BYTES = 256;
+
+function assertObject(id: string): void {
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(id)) throw new Error(`not an object id: ${id}`);
+}
 
 function assertSha(commit: string): void {
   if (!FULL_SHA.test(commit)) throw new Error(`not a full commit id: ${commit}`);
@@ -281,6 +334,32 @@ export function createGit(exec: Exec, settings: GitSettings, isolation: Isolatio
       assertSha(commit);
       // --no-renames: a rename shows as delete + add, so the source path of a moved secret is still checked.
       return nulSeparated(await inRepo(['diff', '--name-only', '-z', '--no-renames', `${base}...${commit}`]));
+    },
+
+    async removals(base, commit) {
+      assertSha(base);
+      assertSha(commit);
+      // Rename detection on, so the caller can tell a moved file from a removed one; M and T
+      // too, for a file emptied or swapped for a link.
+      const removals = parseRemovals(await inRepo(['diff', '--raw', '-z', '--no-abbrev', '--diff-filter=DRMT', '-M', `${base}...${commit}`]));
+      if (removals.modified.length === 0) return removals;
+      // "Emptied" is not only the empty blob: a file cut down to a newline or a few spaces is
+      // gone too. Sizes come from the tree, so only small files are ever read.
+      const modified = new Set(removals.modified);
+      const blank = new Set<string>();
+      for (const entry of nulSeparated(await inRepo(['ls-tree', '-r', '-l', '-z', commit]))) {
+        const tab = entry.indexOf('\t');
+        const path = entry.slice(tab + 1);
+        const [, type, object = '', size = ''] = entry.slice(0, tab).split(/ +/);
+        if (type !== 'blob' || !modified.has(path) || Number(size) > BLANK_MAX_BYTES) continue;
+        assertObject(object);
+        if ((await inRepo(['cat-file', 'blob', object])).trim() === '') blank.add(path);
+      }
+      return {
+        ...removals,
+        replaced: [...removals.replaced, ...removals.modified.filter((path) => blank.has(path))],
+        modified: removals.modified.filter((path) => !blank.has(path)),
+      };
     },
 
     async dirtyFiles(workspace) {
