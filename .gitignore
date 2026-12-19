@@ -6,3 +6,6 @@ coverage/
 
 # Configuração real fica fora do versionamento; o exemplo é versionado
 agent.config.json
+
+# Relatórios dos evals: cada execução gera um, o resumo vai para docs/EVALS.md
+evals/results/

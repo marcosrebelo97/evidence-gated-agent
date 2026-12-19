@@ -463,6 +463,19 @@ container num job separado.
   seguinte. Os
   argumentos do `docker run` têm testes unitários próprios.
 
+## Evals
+
+Os testes usam um agente falso; o que depende do modelo é medido à parte, com
+sessões reais do Claude Code. Hoje os evals cobrem a triagem: 16 casos (10
+críticos, 4 adversários), conferidos por código, com verificação de que o
+repositório ficou intacto depois de cada sessão.
+
+```bash
+npm run evals
+```
+
+Casos, método, resultados e limites em [docs/EVALS.md](docs/EVALS.md).
+
 ## Estrutura
 
 ```
@@ -484,6 +497,7 @@ src/
 └── config.ts · request.ts · deps.ts
 playbook/agent-playbook.md   # o roteiro que o agente segue
 playbook/triage-playbook.md  # o roteiro da triagem (só leitura)
+evals/                       # casos, fixture e executor dos evals com o Claude Code real
 docker/runner.Dockerfile     # imagem do modo container
 ```
 
