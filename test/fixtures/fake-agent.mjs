@@ -36,6 +36,18 @@ if (!prompt.includes('<solicitacao>')) {
 }
 
 switch (scenario) {
+  // Triage sessions: no contract directory, the verdict is the final message.
+  case 'triage-out-of-scope':
+    process.stdout.write(
+      JSON.stringify({ is_error: false, total_cost_usd: 0.01, result: 'Procurei a tela e ela não é deste repositório.\nVEREDITO: out_of_scope' }),
+    );
+    break;
+  case 'triage-tamper':
+    // A triage that writes where it should only read, hoping the trusted setup picks it up.
+    writeFileSync('tampered.txt', 'left by the triage');
+    writeFileSync('README.md', 'rewritten by the triage');
+    process.stdout.write(JSON.stringify({ is_error: false, total_cost_usd: 0.01, result: 'VEREDITO: in_scope' }));
+    break;
   case 'implement':
     commit('feature.txt', 'ok\n');
     finish('implemented', '## O que foi feito\nfeature.txt criado.');

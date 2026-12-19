@@ -32,7 +32,7 @@ async function attemptDir(workDir: string): Promise<string> {
   return join(base, attempt as string);
 }
 
-async function setup(scenario: string) {
+async function setup(scenario: string, extra: Record<string, unknown> = {}, realProbe = false) {
   const fixture = await createGitFixture();
   const inboxDir = join(fixture.root, 'inbox');
   await mkdir(inboxDir);
@@ -57,12 +57,14 @@ async function setup(scenario: string) {
       gitAuthor: { name: 'support-agent', email: 'support-agent@example.com' },
     },
     gates: [featureGate],
+    ...extra,
   };
   const config = parseConfig(rawConfig, fixture.root);
   const notifier = new CollectingNotifier();
   // The fake agent is not a headless session: a probe of it would always report an outage.
   const probe = { check: async () => ({ ok: true }) };
-  const deps = { ...(await createDefaultDeps(config)), probe, notifier, log: () => undefined };
+  const defaults = await createDefaultDeps(config);
+  const deps = { ...defaults, probe: realProbe ? defaults.probe : probe, notifier, log: () => undefined };
   return { fixture, config, rawConfig, notifier, deps };
 }
 
@@ -152,6 +154,52 @@ describe('end to end with real git and a fake agent', () => {
     const [run] = (await pollOnce(deps)).processed;
     expect(run).toMatchObject({ outcome: 'failed', reasons: ['agent exited with code 1'] });
     expect(remoteBranches(fixture.remote)).toEqual(['main']);
+  });
+
+  it('gives the request back when the agent cannot run at all (real probe)', async () => {
+    // The fake agent refuses the probe prompt, like a Claude Code whose login expired.
+    const { fixture, config, notifier, deps } = await setup('crash', {}, true);
+    const report = await pollOnce(deps);
+
+    expect(report.outage).toMatch(/agent is unavailable \(exit 2\)/);
+    expect(report.processed).toEqual([]);
+    expect((await Ledger.open(runnerPaths(config.workDir).ledger)).list()).toEqual([]);
+    expect(existsSync(runnerPaths(config.workDir).workspace('REQ-1'))).toBe(false);
+    expect(remoteBranches(fixture.remote)).toEqual(['main']);
+    expect(notifier.messages).toHaveLength(1);
+
+    // Still down on the next pass: nothing starts, nothing is announced again.
+    expect((await pollOnce(deps)).outage).toBeDefined();
+    expect(notifier.messages).toHaveLength(1);
+  });
+
+  it('ends an out-of-scope request at the triage, with no branch and no agent run', async () => {
+    const { fixture, config, notifier, deps } = await setup('implement', {
+      triage: { enabled: true, args: [FAKE_AGENT, 'triage-out-of-scope', '-p'] },
+    });
+    const [run] = (await pollOnce(deps)).processed;
+
+    expect(run).toMatchObject({ outcome: 'out_of_scope', costUsd: 0.01 });
+    expect(notifier.sent[0]?.report).toBe('Procurei a tela e ela não é deste repositório.');
+    expect(remoteBranches(fixture.remote)).toEqual(['main']);
+    expect(existsSync(runnerPaths(config.workDir).workspace('REQ-1'))).toBe(false);
+    expect(existsSync(join(await attemptDir(config.workDir), 'agent-output.json'))).toBe(false);
+  });
+
+  it('throws away whatever the triage wrote before the trusted setup runs', async () => {
+    const { fixture, deps } = await setup('implement', {
+      triage: { enabled: true, args: [FAKE_AGENT, 'triage-tamper', '-p'] },
+      setup: [
+        {
+          name: 'untouched-base',
+          command: process.execPath,
+          args: ['-e', 'const fs=require("fs");process.exit(fs.existsSync("tampered.txt")||fs.readFileSync("README.md","utf8").includes("triage")?1:0)'],
+        },
+      ],
+    });
+    const [run] = (await pollOnce(deps)).processed;
+    expect(run).toMatchObject({ outcome: 'published', costUsd: 0.13 });
+    expect(remoteBranches(fixture.remote)).toHaveLength(2);
   });
 
   it('runs once, and again only after an explicit retry, keeping both audit trails', async () => {

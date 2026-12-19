@@ -288,6 +288,36 @@ describe('pollOnce — notices', () => {
     expect(h.notifier.messages.at(-1)).toMatch(/REQ-9 chegou/);
   });
 
+  it('does not break the pass when the pending marker cannot be written', async () => {
+    h = await createHarness({ notices: { awaitingApproval: true } });
+    await mkdir(h.config.workDir, { recursive: true });
+    await writeFile(join(h.config.workDir, 'announced'), 'a file where the directory should be');
+    await h.addRequest(pending('REQ-9'));
+    await h.addRequest(approved('REQ-1'));
+    const report = await pollOnce(h.deps);
+    expect(report.processed.map((r) => r.outcome)).toEqual(['published']);
+    expect(h.logs.join('\n')).toMatch(/could not record the awaiting-approval notice/);
+  });
+
+  it('stops announcing a request once it is approved', async () => {
+    h = await createHarness({ notices: { awaitingApproval: true } });
+    await h.addRequest(pending('REQ-9'));
+    await pollOnce(h.deps);
+    await h.addRequest({ ...pending('REQ-9'), approval: APPROVAL });
+    const report = await pollOnce(h.deps);
+    expect(report.processed.map((r) => r.id)).toEqual(['REQ-9']);
+    expect(h.notifier.messages).toHaveLength(1);
+  });
+
+  it('numbers the start notice of a second attempt', async () => {
+    h = await createHarness({ notices: { started: true }, maxAttempts: 2 });
+    h.agent.violation = 'agent timed out after 1800000 ms';
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    await pollOnce(h.deps);
+    expect(h.notifier.messages.at(-1)).toMatch(/^🛠️ Em atendimento \(tentativa 2 de 2\) — REQ-1/);
+  });
+
   it('says nothing about pending requests or starts unless asked to', async () => {
     await h.addRequest(pending('REQ-9'));
     await h.addRequest(approved('REQ-1'));
@@ -463,6 +493,53 @@ describe('pollOnce — outage and attempts', () => {
     h.probe.health = { ok: false, reason: 'down' };
     await pollOnce(h.deps);
     expect(await ledgerEntry('REQ-1')).toMatchObject({ status: 'failed', attempt: 1, retryable: true });
+  });
+
+  it('treats a probe that cannot run as an outage, in a run and in the recheck', async () => {
+    h.agent.violation = 'agent exited with code 127';
+    h.probe.check = async () => {
+      throw new Error('spawn docker ENOENT');
+    };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).outage).toMatch(/health probe could not run: spawn docker ENOENT/);
+    expect(await ledgerEntry('REQ-1')).toBeUndefined();
+    expect((await pollOnce(h.deps)).outage).toMatch(/health probe could not run/);
+    expect(h.notifier.messages).toHaveLength(1);
+  });
+
+  it('still stops the pass when the outage alert cannot be delivered', async () => {
+    h.agent.violation = 'agent exited with code 1';
+    h.probe.health = { ok: false, reason: 'down' };
+    h.notifier.fail = true;
+    await h.addRequest(approved('REQ-1'));
+    await h.addRequest(approved('REQ-2'));
+    const report = await pollOnce(h.deps);
+    expect(report.outage).toBe('down');
+    expect(h.agent.prompts).toHaveLength(1);
+    expect(await ledgerEntry('REQ-1')).toBeUndefined();
+  });
+
+  it('keeps the outage until the probe answers, even with an unreadable marker', async () => {
+    await mkdir(h.config.workDir, { recursive: true });
+    await writeFile(outageFile(), 'not json');
+    h.probe.health = { ok: false };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).outage).toBe('unknown');
+    expect(h.agent.prompts).toEqual([]);
+  });
+
+  it('keeps work the agent left behind instead of calling it an outage', async () => {
+    h.agent.violation = 'agent timed out after 1800000 ms';
+    h.agent.onRun = async () => {
+      h.git.state = { ...h.git.state, dirtyFiles: ['src/half-done.ts'] };
+    };
+    h.probe.health = { ok: false, reason: 'down' };
+    await h.addRequest(approved());
+    const report = await pollOnce(h.deps);
+    expect(report.outage).toBeUndefined();
+    expect(report.processed[0]?.outcome).toBe('failed');
+    expect(h.probe.calls).toBe(0);
+    expect(h.git.calls).not.toContain('removeWorkspace REQ-1');
   });
 
   it('resumes by itself, with one notice, when the agent answers again', async () => {

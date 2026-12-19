@@ -74,6 +74,15 @@ export class PushError extends Error {
   }
 }
 
+/** A probe that cannot even start (missing binary, container engine down) is an outage too. */
+async function checkHealth(deps: PipelineDeps): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    return await deps.probe.check(); // the only direct call
+  } catch (error) {
+    return { ok: false, reason: `health probe could not run: ${(error as Error).message}` };
+  }
+}
+
 /** A notice that must never break the run that sends it. True when it was sent or queued. */
 async function announce(deps: PipelineDeps, text: string): Promise<boolean> {
   try {
@@ -305,7 +314,7 @@ async function execute(
   // agent could not handle or an agent that cannot run at all. Only the probe can tell.
   const leftNothing = commitsAhead === 0 && preliminary.dirtyFiles.every((file) => dirtyBefore.has(file));
   if (run.contractViolation && leftNothing) {
-    const health = await deps.probe.check();
+    const health = await checkHealth(deps);
     if (!health.ok) {
       const reason = health.reason ?? run.contractViolation;
       await writeJson(join(runDir, 'outage.json'), { reason, contractViolation: run.contractViolation });
@@ -371,7 +380,11 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
       // Nothing of this attempt is worth keeping, and it must not count against the request.
       await deps.git.dropCandidate(request.id).catch(() => undefined);
       await discard(paths.workspace(request.id), deps).catch(() => undefined);
-      await ledger.release(request.id);
+      // If this fails, the entry is recovered as interrupted by the next poll; the outage still
+      // has to stop the pass.
+      await ledger.release(request.id).catch((releaseError: Error) => {
+        deps.log(`[${request.id}] could not give the request back: ${releaseError.message}`);
+      });
       throw error;
     }
     result = {
@@ -504,7 +517,7 @@ export async function pollOnce(deps: PipelineDeps): Promise<PollReport> {
     // no request is started and no alert is repeated.
     const outage = await knownOutage(paths.outage);
     if (outage !== undefined) {
-      const health = await deps.probe.check();
+      const health = await checkHealth(deps);
       if (!health.ok) {
         deps.log(`agent still unavailable: ${health.reason ?? outage}`);
         return { ...report, outage: health.reason ?? outage };
