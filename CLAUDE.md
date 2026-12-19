@@ -92,6 +92,9 @@ npm run retry <id>   # libera uma solicitação para nova tentativa
   alerta único.
 - A triagem falha aberta: sem veredito válido, a solicitação segue para o
   agente. Ela nunca é o que impede uma publicação — isso é só `decide`.
-- Texto de solicitação não aprovada não vai para notificação nenhuma.
+- Título e descrição de solicitação não aprovada não vão para notificação
+  nenhuma; o aviso de pendente leva só o id e o nome de quem abriu, numa linha.
+- A triagem nunca deixa rastro para o setup confiável: o repositório é
+  recriado depois dela.
 - Antes de mexer em `decide`, `pipeline` ou no roteiro, rode o agente
   `.claude/agents/guardiao-invariantes.md` sobre o diff.

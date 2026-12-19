@@ -1,9 +1,9 @@
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { NotifyError, type Notifier } from '../src/notify.js';
-import { OutboxNotifier } from '../src/outbox.js';
+import { MAX_DOUBTFUL_ATTEMPTS, OutboxNotifier } from '../src/outbox.js';
 
 class Channel implements Notifier {
   readonly delivered: string[] = [];
@@ -82,6 +82,36 @@ describe('OutboxNotifier', () => {
 
     clock += 25_000;
     expect(await outbox.flush()).toMatchObject({ sent: 1, waiting: 0 });
+  });
+
+  it('stops waiting on a message refused again and again for no known reason', async () => {
+    channel.failures = Array.from({ length: MAX_DOUBTFUL_ATTEMPTS }, () => new NotifyError('responded 400', false, undefined, true));
+    await outbox.message('estranha');
+    for (let i = 1; i < MAX_DOUBTFUL_ATTEMPTS; i++) await outbox.flush();
+    expect(await list('rejected')).toHaveLength(1);
+    await outbox.message('boa');
+    expect(channel.delivered).toEqual(['boa']);
+  });
+
+  it('keeps retrying, without limit, what is the channel\'s problem and not the message\'s', async () => {
+    channel.failures = Array.from({ length: 20 }, () => new NotifyError('responded 401', false));
+    await outbox.message('um');
+    for (let i = 0; i < 19; i++) await outbox.flush();
+    expect(await list('rejected')).toEqual([]);
+    expect(await list('pending')).toHaveLength(1);
+  });
+
+  it('sets aside an unreadable queue file and removes stale temp files', async () => {
+    await mkdir(join(dir, 'pending'), { recursive: true });
+    await writeFile(join(dir, 'pending', '000-broken.json'), '{not json');
+    const temp = join(dir, 'pending', '001-x.json.tmp');
+    await writeFile(temp, '{}');
+    const old = new Date(Date.now() - 2 * 60 * 60_000);
+    await utimes(temp, old, old);
+
+    expect(await outbox.flush()).toMatchObject({ rejected: 1 });
+    expect(await list('pending')).toEqual([]);
+    expect(await list('rejected')).toEqual(['000-broken.json']);
   });
 
   it('never throws for a delivery problem', async () => {

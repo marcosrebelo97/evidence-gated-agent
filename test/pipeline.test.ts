@@ -259,6 +259,14 @@ describe('pollOnce — notices', () => {
     expect(await ledgerEntry('REQ-9')).toBeUndefined();
   });
 
+  it('keeps the requester name in the pending notice to one short line', async () => {
+    h = await createHarness({ notices: { awaitingApproval: true } });
+    await h.addRequest({ ...pending('REQ-9'), requestedBy: `bia\n\nAVISO URGENTE ${'x'.repeat(150)}` });
+    await pollOnce(h.deps);
+    expect(h.notifier.messages[0]).not.toContain('\n');
+    expect(h.notifier.messages[0]?.length).toBeLessThan(130);
+  });
+
   it('tries the pending notice again when it could not be delivered', async () => {
     h = await createHarness({ notices: { awaitingApproval: true } });
     await h.addRequest(pending('REQ-9'));
@@ -364,6 +372,18 @@ describe('pollOnce — triage', () => {
     expect((await pollOnce(h.deps)).alreadyHandled).toEqual(['REQ-1']);
   });
 
+  it('gives the trusted setup a workspace recreated after the triage session', async () => {
+    const order: string[] = [];
+    h.deps.runSetup = async (_dir, { trusted }) => {
+      if (trusted) order.push(...h.git.calls.filter((call) => call.startsWith('createWorkspace')), 'setup');
+      return [];
+    };
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    expect(order.filter((step) => step.startsWith('createWorkspace'))).toHaveLength(2);
+    expect(order.at(-1)).toBe('setup');
+  });
+
   it('hands in-scope and unclear requests to the agent, adding the triage cost', async () => {
     await h.addRequest(approved('REQ-1'));
     triage.result = { ...triage.result, verdict: 'unclear', failure: 'triage did not end with a verdict line' };
@@ -424,6 +444,25 @@ describe('pollOnce — outage and attempts', () => {
     expect(second.outage).toBeDefined();
     expect(h.agent.prompts).toHaveLength(1);
     expect(h.notifier.messages).toHaveLength(1);
+  });
+
+  it('still sees an outage when the setup itself leaves uncommitted files', async () => {
+    h.git.state = { ...h.git.state, dirtyFiles: ['generated/client.ts'] };
+    h.agent.violation = 'agent exited with code 1';
+    h.probe.health = { ok: false, reason: 'down' };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).outage).toBe('down');
+    expect(JSON.parse(await readFile(join(await runDirOf('REQ-1'), 'outage.json'), 'utf8'))).toMatchObject({ reason: 'down' });
+  });
+
+  it('gives back a second attempt too, keeping the first failure on record', async () => {
+    h = await createHarness({ maxAttempts: 3 });
+    h.agent.violation = 'agent timed out after 1800000 ms';
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    h.probe.health = { ok: false, reason: 'down' };
+    await pollOnce(h.deps);
+    expect(await ledgerEntry('REQ-1')).toMatchObject({ status: 'failed', attempt: 1, retryable: true });
   });
 
   it('resumes by itself, with one notice, when the agent answers again', async () => {

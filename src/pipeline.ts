@@ -86,8 +86,9 @@ async function announce(deps: PipelineDeps, text: string): Promise<boolean> {
 }
 
 /**
- * Tells, once, that a request arrived and waits for approval. The notice carries who opened
- * it and nothing of what was written: the text of an unapproved request goes nowhere.
+ * Tells, once, that a request arrived and waits for approval. The notice carries the id and
+ * the requester's name, never the title or the description: what an unapproved request says
+ * goes nowhere.
  */
 async function announceAwaiting(deps: PipelineDeps, awaiting: InboxScan['awaiting']): Promise<void> {
   const paths = runnerPaths(deps.config.workDir);
@@ -99,7 +100,9 @@ async function announceAwaiting(deps: PipelineDeps, awaiting: InboxScan['awaitin
         () => false,
       );
       if (known) continue;
-      if (!(await announce(deps, `📨 Solicitação ${id} chegou (aberta por ${requestedBy}) e aguarda aprovação.`))) continue;
+      // The requester's name is the only free text here: one line, short.
+      const who = requestedBy.replace(/\s+/g, ' ').trim().slice(0, 60);
+      if (!(await announce(deps, `📨 Solicitação ${id} chegou (aberta por ${who}) e aguarda aprovação.`))) continue;
       await mkdir(dirname(marker), { recursive: true });
       await writeFile(marker, `${deps.now().toISOString()}\n`, 'utf8');
     } catch (error) {
@@ -229,6 +232,9 @@ async function execute(
         keepWorkspace: false,
       };
     }
+    // The trusted setup must see the untouched base. On the host a read-only mount is only a
+    // declaration, so whatever the triage session did to this repository is thrown away.
+    await git.createWorkspace(workspace, branch, baseline.base);
   }
 
   // Still only the base here: nothing of the agent's has run yet, so the setup keeps the
@@ -260,6 +266,8 @@ async function execute(
   });
   await writeAudit(join(runDir, 'prompt.md'), prompt);
 
+  // What the setup itself left uncommitted is not the agent's doing.
+  const dirtyBefore = new Set(await git.dirtyFiles(workspace));
   const home = await freshHome(workspace, deps);
   deps.log(`[${request.id}] agent started on ${branch}`);
   const run = await deps.agent.run({
@@ -295,9 +303,14 @@ async function execute(
   };
   // A session that ended outside the contract and left nothing behind is either a request the
   // agent could not handle or an agent that cannot run at all. Only the probe can tell.
-  if (run.contractViolation && commitsAhead === 0 && preliminary.dirtyFiles.length === 0) {
+  const leftNothing = commitsAhead === 0 && preliminary.dirtyFiles.every((file) => dirtyBefore.has(file));
+  if (run.contractViolation && leftNothing) {
     const health = await deps.probe.check();
-    if (!health.ok) throw new OutageError(health.reason ?? run.contractViolation);
+    if (!health.ok) {
+      const reason = health.reason ?? run.contractViolation;
+      await writeJson(join(runDir, 'outage.json'), { reason, contractViolation: run.contractViolation });
+      throw new OutageError(reason);
+    }
   }
 
   const attention = findForbidden(changed, config.attentionPaths);

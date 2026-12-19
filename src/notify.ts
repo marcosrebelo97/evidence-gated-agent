@@ -30,6 +30,8 @@ export class NotifyError extends Error {
     /** The channel will never take this message: sending it again is pointless. */
     readonly permanent: boolean,
     readonly retryAfterMs?: number,
+    /** Refused without a reason we recognize: worth a few more tries, not forever. */
+    readonly doubtful = false,
   ) {
     super(message);
     this.name = 'NotifyError';
@@ -46,6 +48,7 @@ const HEADLINES: Record<Outcome, string> = {
 };
 
 const TELEGRAM_LIMIT = 4_096;
+const CHANNEL_PROBLEM = /chat not found|bot was blocked|chat_id is empty|group chat was upgraded/i;
 const TEXT_PROBLEM = /message is too long|message text is empty|text must be|can't parse entities|must be encoded in UTF-8/i;
 
 export function formatSummary(summary: RunSummary): string {
@@ -119,6 +122,7 @@ export class TelegramNotifier implements Notifier {
       message,
       permanent,
       response.status === 429 && typeof retryAfter === 'number' && retryAfter > 0 ? retryAfter * 1000 : undefined,
+      response.status === 400 && !permanent && !CHANNEL_PROBLEM.test(description),
     );
   }
 }

@@ -76,7 +76,8 @@ describe('TelegramNotifier', () => {
 
   it('treats only a 400 about the text itself as final', async () => {
     expect(await failing(400, { description: 'Bad Request: message is too long' })).toMatchObject({ permanent: true });
-    expect(await failing(400, { description: 'Bad Request: chat not found' })).toMatchObject({ permanent: false });
+    expect(await failing(400, { description: 'Bad Request: chat not found' })).toMatchObject({ permanent: false, doubtful: false });
+    expect(await failing(400, { description: 'Bad Request: something new' })).toMatchObject({ permanent: false, doubtful: true });
     for (const status of [401, 403, 500, 502]) expect(await failing(status, {})).toMatchObject({ permanent: false });
   });
 

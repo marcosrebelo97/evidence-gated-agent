@@ -123,6 +123,11 @@ só quando a falha não pode ter deixado efeito parcial: falha do agente, do
 setup ou do orquestrador antes do push. Push que falhou e run interrompido
 continuam esperando um `retry` humano.
 
+Dois cuidados ao ligar: a nova tentativa recria o repositório do agente, então
+o código da tentativa anterior fica só na auditoria em `runs/`; e aumentar
+`maxAttempts` vale também para falhas antigas que ainda estejam aprovadas na
+caixa de entrada — confira o `npm run status` antes.
+
 ### Triagem (opcional)
 
 Com `"triage": { "enabled": true }`, antes do setup e do agente roda uma sessão
@@ -134,6 +139,8 @@ uma linha `VEREDITO:`.
 - `out_of_scope` encerra a solicitação com a explicação como relatório, sem
   gastar setup nem sessão de implementação.
 - `in_scope` e `unclear` seguem para o agente.
+- O repositório é recriado depois da triagem: o setup confiável sempre roda
+  sobre a base intacta.
 - Triagem que quebra, estoura o tempo ou não termina com o veredito conta como
   `unclear`: ela economiza trabalho, nunca recusa por engano.
 
@@ -146,14 +153,17 @@ Toda mensagem passa por uma fila em disco (`outbox/`). O que o canal não
 confirma fica guardado e é reenviado, na ordem, no começo da passada seguinte;
 o que o canal recusa de vez vai para `outbox/rejected/`, sem travar a fila. No
 Telegram, só um 400 sobre o próprio texto é definitivo: 401, 403 e 5xx ficam
-na fila, e um 429 espera o `retry_after`.
+na fila, e um 429 espera o `retry_after`. Uma recusa sem motivo reconhecível
+é tentada 5 vezes antes de ir para `rejected/`. A entrega é "pelo menos uma
+vez": uma queda logo depois do envio pode repetir a mensagem.
 
 Avisos opcionais, em `notices`:
 
 - `started` — um aviso quando a solicitação começa a ser atendida.
 - `awaitingApproval` — um aviso, uma única vez, de que uma solicitação chegou
-  e aguarda aprovação. Leva o id e quem abriu, **nunca o texto**: conteúdo não
-  aprovado não sai da caixa de entrada.
+  e aguarda aprovação. Leva o id e o nome de quem abriu (uma linha, até 60
+  caracteres), **nunca o título nem a descrição**: conteúdo não aprovado não
+  sai da caixa de entrada.
 
 E, sem configurar nada: se a passada for interrompida por um erro inesperado
 (ledger ilegível, pasta de entrada inacessível), sai um alerta — um só,
