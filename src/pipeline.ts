@@ -5,7 +5,7 @@ import type { TriageRunner } from './agent/triage.js';
 import { REPORT_FILE, STATUS_FILE, type AgentProbe, type AgentRunner } from './agent/runner.js';
 import type { ResolvedConfig } from './config.js';
 import { decide, gatesAreWorthRunning, type Evidence, type GateResult } from './gates.js';
-import type { GitOps } from './git.js';
+import type { GitOps, Removals } from './git.js';
 import type { Notifier, RunSummary } from './notify.js';
 import { branchName, findForbidden } from './scope.js';
 import type { InboxScan, LoadedRequest, RequestSource } from './source.js';
@@ -72,6 +72,19 @@ export class PushError extends Error {
     super(message);
     this.name = 'PushError';
   }
+}
+
+/**
+ * Test files that no longer run as tests: deleted, or renamed to a path the test patterns do not
+ * match (test/a.test.ts -> docs/a.txt has the effect of deleting it). A test moved to another
+ * test path is not reported.
+ */
+export function removedTests(removals: Removals, testPaths: readonly string[]): string[] {
+  const deleted = findForbidden(removals.deleted, testPaths);
+  const hidden = removals.renamed
+    .filter(({ from, to }) => findForbidden([from], testPaths).length > 0 && findForbidden([to], testPaths).length === 0)
+    .map(({ from, to }) => `${from} → ${to}`);
+  return [...deleted, ...hidden];
 }
 
 /** A probe that cannot even start (missing binary, container engine down) is an outage too. */
@@ -195,6 +208,8 @@ interface Execution {
   costUsd?: number | undefined;
   commit?: string | undefined;
   attention: string[];
+  /** Test files the commit deletes: always shown to the reviewer. */
+  removedTests?: string[];
   keepWorkspace: boolean;
   /** A failure before any push, with no interruption: safe to attempt again. */
   retryable?: boolean;
@@ -302,6 +317,8 @@ async function execute(
     commitsAhead,
     dirtyFiles: await git.dirtyFiles(workspace),
     forbiddenTouched: findForbidden(changed, config.forbiddenPaths),
+    removedTests: commitsAhead > 0 ? removedTests(await git.removals(baseline.base, head), config.testPaths) : [],
+    rejectRemovedTests: config.onTestRemoval === 'reject',
   };
   const evidence: Evidence = {
     ...preliminary,
@@ -333,7 +350,7 @@ async function execute(
   });
 
   const costUsd = run.costUsd === undefined && triageCost === undefined ? undefined : (run.costUsd ?? 0) + (triageCost ?? 0);
-  const result = { report: run.report, costUsd, commit: evidence.commit, attention };
+  const result = { report: run.report, costUsd, commit: evidence.commit, attention, removedTests: evidence.removedTests };
   if (!decision.publish) {
     // A blocked or out-of-scope run with no commit has no code worth inspecting; the others keep theirs.
     const nothingToInspect = (decision.outcome === 'blocked' || decision.outcome === 'out_of_scope') && commitsAhead === 0;
@@ -438,6 +455,7 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
     commit: result.commit,
     reasons: result.reasons,
     attention: result.attention,
+    removedTests: result.removedTests ?? [],
     report: result.report,
     costUsd: result.costUsd,
     durationMs: finishedAt.getTime() - startedAt.getTime(),

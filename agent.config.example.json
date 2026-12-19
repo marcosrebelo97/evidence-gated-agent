@@ -29,6 +29,7 @@
     { "name": "typecheck", "command": "npx", "args": ["tsc", "--noEmit"] }
   ],
   "push": true,
+  "onTestRemoval": "flag",
   "maxAttempts": 1,
   "triage": { "enabled": false },
   "notices": { "started": false, "awaitingApproval": false },

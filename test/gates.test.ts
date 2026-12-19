@@ -12,6 +12,8 @@ const publishable: Evidence = {
   commitsAhead: 1,
   dirtyFiles: [],
   forbiddenTouched: [],
+  removedTests: [],
+  rejectRemovedTests: false,
   gates: [green('tests'), green('typecheck')],
 };
 
@@ -79,6 +81,20 @@ describe('decide', () => {
   });
 });
 
+describe('decide — removed tests', () => {
+  it('publishes in flag mode: the reviewer is told, the decision is unchanged', () => {
+    expect(decide({ ...publishable, removedTests: ['test/a.test.ts'] }).publish).toBe(true);
+  });
+
+  it('rejects in reject mode, naming the files', () => {
+    expect(decide({ ...publishable, removedTests: ['test/a.test.ts'], rejectRemovedTests: true })).toEqual({
+      publish: false,
+      outcome: 'rejected',
+      reasons: ['test files removed (gates cannot vouch for what they no longer run): test/a.test.ts'],
+    });
+  });
+});
+
 describe('gatesAreWorthRunning', () => {
   it('skips gates when cheaper evidence already rules publication out', () => {
     const { gates: _gates, ...base } = publishable;
@@ -87,6 +103,8 @@ describe('gatesAreWorthRunning', () => {
     expect(gatesAreWorthRunning({ ...base, commitsAhead: 0 })).toBe(false);
     expect(gatesAreWorthRunning({ ...base, dirtyFiles: ['x'] })).toBe(false);
     expect(gatesAreWorthRunning({ ...base, forbiddenTouched: ['.env'] })).toBe(false);
+    expect(gatesAreWorthRunning({ ...base, removedTests: ['test/a.test.ts'] })).toBe(true);
+    expect(gatesAreWorthRunning({ ...base, removedTests: ['test/a.test.ts'], rejectRemovedTests: true })).toBe(false);
   });
 });
 

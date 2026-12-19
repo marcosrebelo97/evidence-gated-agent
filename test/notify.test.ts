@@ -29,6 +29,11 @@ describe('formatSummary', () => {
     expect(text).toContain('package.json');
   });
 
+  it('warns the reviewer about removed test files', () => {
+    const text = formatSummary({ ...summary, outcome: 'published', removedTests: ['test/a.test.ts'] });
+    expect(text).toContain('⚠️ Testes removidos: os gates não cobrem o que deixou de rodar: test/a.test.ts');
+  });
+
   it('omits empty sections', () => {
     const text = formatSummary({ ...summary, outcome: 'published', reasons: [], report: '', costUsd: undefined });
     expect(text).not.toContain('Motivos');

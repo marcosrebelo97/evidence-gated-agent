@@ -1,7 +1,8 @@
 import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { pollOnce, pollWithAlert, runnerPaths } from '../src/pipeline.js';
+import { pollOnce, pollWithAlert, removedTests, runnerPaths } from '../src/pipeline.js';
+import { parseRemovals } from '../src/git.js';
 import { Ledger } from '../src/state/ledger.js';
 import { APPROVAL, createHarness, FakeGit, FakeTriage, gate, type Harness } from './helpers/fakes.js';
 
@@ -57,6 +58,26 @@ describe('pollOnce — publication', () => {
     await h.addRequest(approved());
     const [run] = (await pollOnce(h.deps)).processed;
     expect(run).toMatchObject({ outcome: 'published', attention: ['package.json', 'vitest.config.ts'] });
+  });
+
+  it('tells the reviewer which test files the commit deletes, and still publishes by default', async () => {
+    h.agent.effect = { commitsAhead: 1, changedFiles: ['test/a.test.ts', 'src/b.ts'], removals: { deleted: ['test/a.test.ts', 'src/old.ts'], renamed: [] } };
+    await h.addRequest(approved());
+    const [run] = (await pollOnce(h.deps)).processed;
+    expect(run).toMatchObject({ outcome: 'published', removedTests: ['test/a.test.ts'] });
+    const evidence = JSON.parse(await readFile(join(await runDirOf('REQ-1'), 'evidence.json'), 'utf8'));
+    expect(evidence.removedTests).toEqual(['test/a.test.ts']);
+  });
+
+  it('does not publish a commit that deletes tests when onTestRemoval is "reject"', async () => {
+    h = await createHarness({ onTestRemoval: 'reject' });
+    h.agent.effect = { commitsAhead: 1, changedFiles: ['src/feature.test.ts'], removals: { deleted: ['src/feature.test.ts'], renamed: [] } };
+    await h.addRequest(approved());
+    const [run] = (await pollOnce(h.deps)).processed;
+    expect(run?.outcome).toBe('rejected');
+    expect(run?.reasons[0]).toMatch(/test files removed.*src\/feature\.test\.ts/);
+    expect(h.gateRuns).toBe(0);
+    expect(h.git.pushed).toEqual([]);
   });
 
   it('runs setup as trusted only on the untouched base, never on the agent commit', async () => {
@@ -143,6 +164,40 @@ describe('pollOnce — publication', () => {
     const [run] = (await pollOnce(h.deps)).processed;
     expect(run?.outcome).toBe('published');
     expect(h.logs).toContain('[REQ-1] could not drop the candidate ref: dropCandidate exploded');
+  });
+});
+
+describe('removed tests', () => {
+  const patterns = ['**/test/**', '**/tests/**', '**/__tests__/**', '*.test.*', '*.spec.*', '*_test.*', '*_spec.*', 'test_*.*'];
+
+  it('parses deletions and renames out of git name-status output', () => {
+    expect(parseRemovals('D\0test/a.test.ts\0R087\0test/b.test.ts\0docs/b.txt\0C100\0x\0y\0')).toEqual({
+      deleted: ['test/a.test.ts'],
+      renamed: [{ from: 'test/b.test.ts', to: 'docs/b.txt' }],
+    });
+    expect(parseRemovals('')).toEqual({ deleted: [], renamed: [] });
+  });
+
+  it('reports deleted tests and tests renamed out of the test patterns, not tests moved between them', () => {
+    expect(
+      removedTests(
+        {
+          deleted: ['test/a.test.ts', 'src/old.ts'],
+          renamed: [
+            { from: 'test/b.test.ts', to: 'docs/b.txt' },
+            { from: 'test/c.test.ts', to: 'spec/c.spec.ts' },
+            { from: 'src/d.ts', to: 'src/e.ts' },
+          ],
+        },
+        patterns,
+      ),
+    ).toEqual(['test/a.test.ts', 'test/b.test.ts → docs/b.txt']);
+  });
+
+  it('matches the default patterns in nested folders and common ecosystems, without false positives', () => {
+    const tests = ['packages/x/test/a.js', 'src/test/java/FooTest.java', 'tests/unit/y.py', 'src/a.test.ts', 'foo_test.go', 'user_spec.rb', 'test_bar.py', 'web/__tests__/z.tsx'];
+    const others = ['latest.json', 'contest.ts', 'attest/a.ts', 'src/testing.ts', 'docs/spec.md'];
+    expect(removedTests({ deleted: [...tests, ...others], renamed: [] }, h.config.testPaths)).toEqual(tests);
   });
 });
 

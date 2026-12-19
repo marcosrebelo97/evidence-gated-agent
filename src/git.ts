@@ -40,6 +40,8 @@ export interface GitOps {
   commitsAhead(base: string, commit: string): Promise<number>;
   /** Files changed by `commit` relative to `base` (renames as delete + add). */
   changedFiles(base: string, commit: string): Promise<string[]>;
+  /** Files the commit deletes, and the ones it renames (git's rename detection), with their new path. */
+  removals(base: string, commit: string): Promise<Removals>;
   /** Uncommitted or untracked files left in the workspace. Runs with the agent's isolation. */
   dirtyFiles(workspace: string): Promise<string[]>;
   /** A new repository with only `commit` checked out: what the gates verify is exactly what gets pushed. */
@@ -49,6 +51,34 @@ export interface GitOps {
    * URLs are still those of the baseline. Never forced, never to the base.
    */
   push(commit: string, branch: string, baseline: Baseline): Promise<void>;
+}
+
+export interface Removals {
+  deleted: string[];
+  renamed: { from: string; to: string }[];
+}
+
+/** Parses `git diff --name-status -z`: "D\0path", "R087\0old\0new", and the other statuses. */
+export function parseRemovals(output: string): Removals {
+  const fields = output.split('\0');
+  const removals: Removals = { deleted: [], renamed: [] };
+  for (let i = 0; i < fields.length; ) {
+    const status = fields[i] ?? '';
+    if (status === '') {
+      i++;
+      continue;
+    }
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const from = fields[i + 1] ?? '';
+      const to = fields[i + 2] ?? '';
+      if (status.startsWith('R')) removals.renamed.push({ from, to });
+      i += 3;
+      continue;
+    }
+    if (status === 'D') removals.deleted.push(fields[i + 1] ?? '');
+    i += 2;
+  }
+  return removals;
 }
 
 export interface GitSettings {
@@ -281,6 +311,13 @@ export function createGit(exec: Exec, settings: GitSettings, isolation: Isolatio
       assertSha(commit);
       // --no-renames: a rename shows as delete + add, so the source path of a moved secret is still checked.
       return nulSeparated(await inRepo(['diff', '--name-only', '-z', '--no-renames', `${base}...${commit}`]));
+    },
+
+    async removals(base, commit) {
+      assertSha(base);
+      assertSha(commit);
+      // Rename detection on, so the caller can tell a moved file from a removed one.
+      return parseRemovals(await inRepo(['diff', '--name-status', '-z', '--diff-filter=DR', '-M', `${base}...${commit}`]));
     },
 
     async dirtyFiles(workspace) {

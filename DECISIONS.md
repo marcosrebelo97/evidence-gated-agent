@@ -411,6 +411,21 @@ nunca vai entrar, ou descartar o que entraria em um minuto. E o texto de uma
 solicitação não aprovada não passou por ninguém — não deve chegar a um canal
 com mais gente do que a caixa de entrada.
 
+## 24. Teste apagado é sempre visível; recusar é opção
+
+Um commit que apaga arquivos de `testPaths`, ou os renomeia para um caminho
+fora desses padrões, é sempre destacado na notificação (mover um teste para
+outro caminho de teste não é apagar), e o `evidence.json` registra
+quais. Com `onTestRemoval: "reject"`, `decide` não publica.
+
+**Por quê:** os gates provam que a suíte passa, e uma suíte vazia passa. Era a
+forma mais barata de transformar um gate vermelho em verde sem consertar nada,
+e o orquestrador não dizia nada. O padrão é destacar, não recusar, porque
+apagar teste às vezes é a mudança certa (código removido junto) e o revisor
+humano está sempre no caminho antes do merge; quem quer a trava dura liga o
+`reject`. A regra cobre apagar; esvaziar um teste, marcá-lo com `.skip` ou
+mexer no script de teste ficam para o revisor, ajudado por `attentionPaths`.
+
 ## O que decidi não fazer (por enquanto)
 
 - **Abrir PR automaticamente.** O push de branch já entrega o essencial para a

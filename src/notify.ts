@@ -10,6 +10,8 @@ export interface RunSummary {
   reasons: string[];
   /** Changed files that define gates or agent behavior: allowed, but a human should look. */
   attention: string[];
+  /** Test files the commit deletes: a green gate says nothing about what no longer runs. */
+  removedTests?: string[];
   report: string;
   costUsd?: number | undefined;
   durationMs: number;
@@ -62,6 +64,9 @@ export function formatSummary(summary: RunSummary): string {
   ];
   if (summary.attention.length > 0) {
     lines.push('', `⚠️ Atenção do revisor: o diff altera arquivos que definem build, testes ou agentes: ${summary.attention.join(', ')}`);
+  }
+  if (summary.removedTests && summary.removedTests.length > 0) {
+    lines.push('', `⚠️ Testes removidos: os gates não cobrem o que deixou de rodar: ${summary.removedTests.join(', ')}`);
   }
   if (summary.reasons.length > 0) lines.push('', 'Motivos:', ...summary.reasons.map((reason) => `• ${reason}`));
   if (summary.report.trim()) lines.push('', 'Relatório do agente:', summary.report.trim());

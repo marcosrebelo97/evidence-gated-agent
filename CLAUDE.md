@@ -12,7 +12,9 @@ agente com evidência objetiva — nunca a IA.**
    orquestrador nunca faz merge, só push de branch própria (sem `--force`).
 2. **Publicação por evidência**: push exige status `implemented` + commit novo
    no git + working tree limpo + nenhum caminho proibido tocado (renames
-   inclusos) + todos os gates verdes num repositório novo, no commit exato. O push
+   inclusos) + todos os gates verdes num repositório novo, no commit exato
+   (+ nenhum arquivo de teste apagado, com `onTestRemoval: "reject"`; em
+   qualquer modo, teste apagado sempre chega ao revisor). O push
    envia esse SHA, do clone principal. A decisão é uma função pura (`decide`)
    e deve continuar assim.
 3. **`blocked` é resultado de primeira classe**: solicitação ambígua vira

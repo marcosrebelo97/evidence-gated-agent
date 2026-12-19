@@ -5,7 +5,7 @@ import type { TriageInput, TriageResult, TriageRunner } from '../../src/agent/tr
 import type { AgentHealth, AgentProbe, AgentRun, AgentRunInput, AgentRunner, AgentStatus } from '../../src/agent/runner.js';
 import { parseConfig, type ResolvedConfig } from '../../src/config.js';
 import type { GateResult } from '../../src/gates.js';
-import type { GitOps } from '../../src/git.js';
+import type { GitOps, Removals } from '../../src/git.js';
 import type { Notifier, RunSummary } from '../../src/notify.js';
 import type { PipelineDeps } from '../../src/pipeline.js';
 import { FileRequestSource } from '../../src/source.js';
@@ -16,6 +16,7 @@ export interface WorkspaceState {
   commitsAhead: number;
   dirtyFiles: string[];
   changedFiles: string[];
+  removals?: Removals;
 }
 
 export class FakeGit implements GitOps {
@@ -52,6 +53,10 @@ export class FakeGit implements GitOps {
   async commitsAhead() {
     this.check('commitsAhead');
     return this.state.commitsAhead;
+  }
+  async removals() {
+    this.check('removals');
+    return this.state.removals ?? { deleted: [], renamed: [] };
   }
   async dirtyFiles() {
     this.check('dirtyFiles');

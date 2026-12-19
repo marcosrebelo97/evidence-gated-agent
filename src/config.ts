@@ -95,6 +95,12 @@ export const configSchema = z.object({
       '.github/**',
       '.claude/**',
       'CLAUDE.md',
+      // Files that can switch tests off without touching a test file.
+      'pytest.ini',
+      'pyproject.toml',
+      'setup.cfg',
+      'conftest.py',
+      '.mocharc*',
     ]),
   /**
    * Give the agent, the setup and the gates a fresh, empty HOME per run. On by default:
@@ -160,6 +166,15 @@ export const configSchema = z.object({
       args: ['-p', '--output-format', 'json', '--setting-sources', 'project', '--strict-mcp-config', '--allowedTools', 'Read', 'Glob', 'Grep'],
       timeoutMs: 5 * 60_000,
     }),
+  /**
+   * Test files, as glob patterns. Gates prove the suite is green, not that it still tests
+   * anything: an empty suite passes. A commit that deletes one of these files is always
+   * flagged to the reviewer; with `onTestRemoval: "reject"`, it is not published.
+   */
+  testPaths: z
+    .array(z.string().min(1))
+    .default(['**/test/**', '**/tests/**', '**/__tests__/**', '*.test.*', '*.spec.*', '*_test.*', '*_spec.*', 'test_*.*']),
+  onTestRemoval: z.enum(['flag', 'reject']).default('flag'),
   /** Re-run by the orchestrator after the agent finishes. Publication requires all of them green. */
   gates: z.array(commandSchema).min(1, 'at least one gate is required: nothing is published without evidence'),
   push: z.boolean().default(true),

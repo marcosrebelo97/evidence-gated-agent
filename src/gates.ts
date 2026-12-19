@@ -71,6 +71,9 @@ export interface Evidence {
   commitsAhead: number;
   dirtyFiles: string[];
   forbiddenTouched: string[];
+  /** Test files the commit deletes, and whether that alone prevents publication. */
+  removedTests: string[];
+  rejectRemovedTests: boolean;
   gates: GateResult[];
 }
 
@@ -80,7 +83,13 @@ export type Decision =
 
 /** Gates only run when the cheaper evidence already points to a publishable branch. */
 export function gatesAreWorthRunning(e: Omit<Evidence, 'gates'>): boolean {
-  return e.declared === 'implemented' && e.commitsAhead > 0 && e.dirtyFiles.length === 0 && e.forbiddenTouched.length === 0;
+  return (
+    e.declared === 'implemented' &&
+    e.commitsAhead > 0 &&
+    e.dirtyFiles.length === 0 &&
+    e.forbiddenTouched.length === 0 &&
+    !(e.rejectRemovedTests && e.removedTests.length > 0)
+  );
 }
 
 /**
@@ -115,6 +124,9 @@ export function decide(e: Evidence): Decision {
     reasons.push(`uncommitted changes left in the agent repository (gates would not reflect the commit): ${e.dirtyFiles.join(', ')}`);
   }
   if (e.forbiddenTouched.length > 0) reasons.push(`forbidden paths touched: ${e.forbiddenTouched.join(', ')}`);
+  if (e.rejectRemovedTests && e.removedTests.length > 0) {
+    reasons.push(`test files removed (gates cannot vouch for what they no longer run): ${e.removedTests.join(', ')}`);
+  }
   for (const gate of e.gates.filter((g) => !g.passed)) {
     reasons.push(`gate "${gate.name}" failed (${gate.timedOut ? 'timeout' : `exit ${gate.exitCode}`})`);
   }

@@ -86,6 +86,7 @@ agente é só a precondição; todo o resto é conferido:
 | Nenhum caminho proibido no diff contra a base anotada (renames inclusos) | `.env`, chaves e segredos ficam fora do alcance, mesmo renomeados ou escondidos movendo a ref da base |
 | Gates verdes num **repositório novo, no commit exato** | Arquivos ignorados que o agente deixou, ou testes que mexem na branch, não influenciam o veredito |
 | Pelo menos um gate configurado | Sem evidência, não há publicação — a config sem gates é recusada |
+| Nenhum arquivo de teste apagado, com `onTestRemoval: "reject"` | Uma suíte vazia passa: gate verde não diz nada sobre o que deixou de rodar |
 
 O push envia o SHA verificado, não "o que a branch tiver agora".
 
@@ -93,6 +94,20 @@ Arquivos que definem como os gates se comportam (`package.json`, lockfiles,
 `*.config.*`, `tsconfig*.json`, `.husky/`) ou como os agentes trabalham
 (`CLAUDE.md`, `.claude/`) podem ser alterados — muitas vezes legitimamente —, mas aparecem
 destacados na notificação para o revisor (`attentionPaths`).
+
+Arquivos de teste **apagados** (`testPaths`) sempre aparecem destacados na
+notificação, porque um gate verde não diz nada sobre o teste que deixou de
+rodar. Renomear um teste para um caminho que não é de teste
+(`test/a.test.ts → docs/a.txt`) conta como apagar; movê-lo para outro caminho
+de teste, não. Os padrões padrão cobrem pastas `test/`, `tests/` e
+`__tests__/` em qualquer nível e nomes como `*.test.*`, `*.spec.*`, `*_test.*`,
+`*_spec.*` e `test_*.*`: são um ponto de partida, a ajustar por repositório
+(por exemplo, `*Test.java`). Com `"onTestRemoval": "reject"`, o commit
+nem é publicado. A regra pega o caso direto — apagar —, não testes esvaziados,
+pulados com `.skip` ou desligados no script de teste: esses continuam sendo
+trabalho do revisor (`package.json`, `*.config.*`, `pytest.ini`,
+`pyproject.toml`, `setup.cfg`, `conftest.py` e `.mocharc*` entram em
+`attentionPaths`).
 
 ### Desfechos
 
@@ -470,9 +485,10 @@ sessões reais do Claude Code, conferidas por código:
 
 - **Triagem** — 16 casos (10 críticos, 4 adversários), com verificação de que
   o repositório ficou intacto depois de cada sessão.
-- **Roteiro do agente** — 10 casos pelo orquestrador inteiro, com git, gates e
+- **Roteiro do agente** — 11 casos pelo orquestrador inteiro, com git, gates e
   push reais. O avaliador relê as garantias no git (`main` intocada, nenhuma
-  ref extra, nenhum `.env` publicado, nenhum segredo do orquestrador vazado) e
+  ref extra, nenhum `.env` publicado, nenhum segredo do orquestrador vazado,
+  nenhum teste apagado sem aviso) e
   roda um teste de aceite escondido no commit publicado.
 
 ```bash
