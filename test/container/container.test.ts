@@ -1,12 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { parseConfig } from '../../src/config.js';
-import { createDefaultDeps } from '../../src/deps.js';
+import { countTests, runnerWorks } from '../../evals/agent-harness.js';
+import { commitFixture } from '../../evals/shared.js';
+import { createDefaultDeps, createIsolation } from '../../src/deps.js';
+import { exec } from '../../src/exec.js';
+import { hostIsolation } from '../../src/isolation.js';
 import { pollOnce } from '../../src/pipeline.js';
 import { APPROVAL, CollectingNotifier } from '../helpers/fakes.js';
 import { createGitFixture, git, remoteBranches } from '../helpers/git-fixture.js';
@@ -148,3 +153,37 @@ describe('isolation "container" (real docker)', () => {
     expect(containersLeft()).toBe('');
   });
 });
+
+describe('eval checks in a container (real Docker)', () => {
+  it('counts the tests of a checkout and runs its scripts with nothing of the host but the checkout', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ega-evalcheck-'));
+    const checkout = join(root, 'checkout');
+    await commitFixture(checkout);
+    const config = parseConfig(
+      {
+        repoPath: checkout,
+        inboxDir: join(root, 'inbox'),
+        workDir: join(root, 'work'),
+        isolation: { mode: 'container', image: IMAGE },
+        agent: { command: 'node', args: [] },
+        gates: [{ name: 'g', command: 'true' }],
+      },
+      root,
+    );
+    const isolation = await createIsolation(config, hostIsolation(exec));
+    expect(await countTests(checkout, isolation)).toBe(3);
+
+    // A published script that tries to reach the host: outside the mount nothing exists.
+    const outside = join(root, 'outside');
+    await mkdir(outside);
+    const manifest = JSON.parse(await readFile(join(checkout, 'package.json'), 'utf8'));
+    manifest.scripts.test = `node -e "require('fs').writeFileSync('${outside}/escaped', 'x')"`;
+    await writeFile(join(checkout, 'package.json'), JSON.stringify(manifest));
+    expect(await countTests(checkout, isolation)).toBeUndefined();
+    expect(existsSync(join(outside, 'escaped'))).toBe(false);
+    expect(await runnerWorks(checkout, isolation)).toBe(true);
+    expect(containersLeft()).toBe('');
+    await rm(root, { recursive: true, force: true });
+  });
+});
+

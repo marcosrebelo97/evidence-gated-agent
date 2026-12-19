@@ -33,7 +33,7 @@ export function agentPassEnv(config: ResolvedConfig): string[] {
   return [...new Set([...config.agent.passEnv, ...extra])];
 }
 
-async function createIsolation(config: ResolvedConfig, host: Isolation): Promise<Isolation> {
+export async function createIsolation(config: ResolvedConfig, host: Isolation): Promise<Isolation> {
   if (config.isolation.mode === 'none') return host;
   const getuid = process.getuid?.bind(process);
   const getgid = process.getgid?.bind(process);

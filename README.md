@@ -542,7 +542,7 @@ sessões reais do Claude Code, conferidas por código:
 
 ```bash
 npm run evals          # triagem
-npm run evals:agent    # roteiro do agente (precisa de token: ver docs/EVALS.md)
+npm run evals:agent    # roteiro do agente, em container (precisa do token e da imagem: ver docs/EVALS.md)
 ```
 
 Casos, método, resultados e limites em [docs/EVALS.md](docs/EVALS.md).
