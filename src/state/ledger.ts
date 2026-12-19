@@ -24,6 +24,11 @@ const entrySchema = z.object({
   costUsd: z.number().optional(),
   /** 1 on the first run; grows only when a failed request is attempted again. */
   attempt: z.number().int().positive().default(1),
+  /**
+   * Set on a "failed" entry that left nothing behind and never reached the push, so attempting
+   * it again cannot repeat a partial effect. An interrupted run never has it.
+   */
+  retryable: z.boolean().optional(),
 });
 
 export type LedgerEntry = z.infer<typeof entrySchema>;
@@ -38,6 +43,7 @@ export interface FinishPatch {
   reasons: string[];
   costUsd?: number | undefined;
   commit?: string | undefined;
+  retryable?: boolean;
 }
 
 /**
@@ -85,7 +91,9 @@ export class Ledger {
   async restart(id: string, branch: string, now: Date): Promise<LedgerEntry> {
     const entry = this.entries.get(id);
     if (!entry) throw new Error(`request ${id} is not in the ledger`);
-    if (entry.status !== 'failed') throw new Error(`request ${id} finished as ${entry.status} and cannot be attempted again`);
+    if (entry.status !== 'failed' || !entry.retryable) {
+      throw new Error(`request ${id} finished as ${entry.status} and cannot be attempted again`);
+    }
     const restarted: LedgerEntry = {
       id,
       status: 'running',
@@ -112,6 +120,7 @@ export class Ledger {
         ...entry,
         status: 'failed',
         attempt: entry.attempt - 1,
+        retryable: true,
         finishedAt: entry.startedAt,
         reasons: ['the previous attempt failed; the next one was given back because of an outage'],
       });
@@ -132,6 +141,7 @@ export class Ledger {
       finishedAt: now.toISOString(),
       ...(patch.costUsd !== undefined ? { costUsd: patch.costUsd } : {}),
       ...(patch.commit !== undefined ? { commit: patch.commit } : {}),
+      ...(patch.status === 'failed' && patch.retryable ? { retryable: true } : {}),
     };
     this.entries.set(id, finished);
     await this.persist();

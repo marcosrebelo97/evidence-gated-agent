@@ -476,6 +476,23 @@ describe('pollOnce — outage and attempts', () => {
     expect(h.agent.prompts).toHaveLength(2);
   });
 
+  it('retries a transient orchestrator error, but never a failed push or an interrupted run', async () => {
+    h = await createHarness({ maxAttempts: 3 });
+    h.git.failOn = 'fetch';
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    expect((await ledgerEntry('REQ-1'))?.retryable).toBe(true);
+
+    h.git.failOn = 'push';
+    const [second] = (await pollOnce(h.deps)).processed;
+    expect(second).toMatchObject({ outcome: 'failed', reasons: ['orchestrator error: push exploded'] });
+    expect((await ledgerEntry('REQ-1'))?.retryable).toBeUndefined();
+
+    delete h.git.failOn;
+    expect((await pollOnce(h.deps)).alreadyHandled).toEqual(['REQ-1']);
+    expect(h.git.calls.filter((call) => call.startsWith('push'))).toHaveLength(1);
+  });
+
   it('never retries a rejected or blocked request', async () => {
     h = await createHarness({ maxAttempts: 3 });
     h.agent.declared = 'blocked';

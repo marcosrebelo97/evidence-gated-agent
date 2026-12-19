@@ -76,12 +76,23 @@ describe('Ledger', () => {
   it('counts a new attempt only for a request that failed', async () => {
     const ledger = await Ledger.open(file);
     await ledger.start('REQ-1', 'b', t0);
-    await ledger.finish('REQ-1', { status: 'failed', reasons: ['boom'] }, t1);
+    await ledger.finish('REQ-1', { status: 'failed', reasons: ['boom'], retryable: true }, t1);
     expect((await ledger.restart('REQ-1', 'b', t1)).attempt).toBe(2);
     expect(ledger.get('REQ-1')).toMatchObject({ status: 'running', reasons: [] });
 
     await ledger.finish('REQ-1', { status: 'rejected', reasons: [] }, t1);
     await expect(ledger.restart('REQ-1', 'b', t1)).rejects.toThrow(/cannot be attempted again/);
+  });
+
+  it('never restarts a failure that may have left a partial effect', async () => {
+    const ledger = await Ledger.open(file);
+    await ledger.start('REQ-1', 'b', t0);
+    await ledger.finish('REQ-1', { status: 'failed', reasons: ['push'] }, t1);
+    await expect(ledger.restart('REQ-1', 'b', t1)).rejects.toThrow(/cannot be attempted again/);
+
+    await ledger.start('REQ-2', 'b', t0);
+    await (await Ledger.open(file)).recoverInterrupted(t1);
+    await expect((await Ledger.open(file)).restart('REQ-2', 'b', t1)).rejects.toThrow(/cannot be attempted again/);
   });
 
   it('gives a running request back without counting the attempt', async () => {
@@ -91,10 +102,10 @@ describe('Ledger', () => {
     expect(ledger.has('REQ-1')).toBe(false);
 
     await ledger.start('REQ-2', 'b', t0);
-    await ledger.finish('REQ-2', { status: 'failed', reasons: [] }, t1);
+    await ledger.finish('REQ-2', { status: 'failed', reasons: [], retryable: true }, t1);
     await ledger.restart('REQ-2', 'b', t1);
     await ledger.release('REQ-2');
-    expect(ledger.get('REQ-2')).toMatchObject({ status: 'failed', attempt: 1 });
+    expect(ledger.get('REQ-2')).toMatchObject({ status: 'failed', attempt: 1, retryable: true });
     await expect(ledger.release('REQ-2')).rejects.toThrow(/not running/);
   });
 

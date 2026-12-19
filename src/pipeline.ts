@@ -66,6 +66,14 @@ export class OutageError extends Error {
   }
 }
 
+/** The push may have reached the remote before failing: only a human decides to try again. */
+export class PushError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PushError';
+  }
+}
+
 /** A notice that must never break the run that sends it. True when it was sent or queued. */
 async function announce(deps: PipelineDeps, text: string): Promise<boolean> {
   try {
@@ -176,6 +184,8 @@ interface Execution {
   commit?: string | undefined;
   attention: string[];
   keepWorkspace: boolean;
+  /** A failure before any push, with no interruption: safe to attempt again. */
+  retryable?: boolean;
 }
 
 async function execute(
@@ -233,6 +243,7 @@ async function execute(
       report: '',
       attention: [],
       keepWorkspace: true,
+      retryable: true,
     };
   }
 
@@ -304,11 +315,19 @@ async function execute(
   if (!decision.publish) {
     // A blocked or out-of-scope run with no commit has no code worth inspecting; the others keep theirs.
     const nothingToInspect = (decision.outcome === 'blocked' || decision.outcome === 'out_of_scope') && commitsAhead === 0;
-    return { ...result, outcome: decision.outcome, reasons: decision.reasons, keepWorkspace: !nothingToInspect };
+    return {
+      ...result,
+      outcome: decision.outcome,
+      reasons: decision.reasons,
+      keepWorkspace: !nothingToInspect,
+      retryable: decision.outcome === 'failed',
+    };
   }
   if (!config.push) return { ...result, outcome: 'ready', reasons: [], keepWorkspace: true };
 
-  await git.push(evidence.commit as string, branch, baseline);
+  await git.push(evidence.commit as string, branch, baseline).catch((error: Error) => {
+    throw new PushError(error.message);
+  });
   return { ...result, outcome: 'published', reasons: [], keepWorkspace: false };
 }
 
@@ -348,6 +367,7 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
       report: '',
       attention: [],
       keepWorkspace: true,
+      retryable: !(error instanceof PushError),
     };
   }
 
@@ -365,14 +385,21 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
     });
   }
 
-  if (result.outcome === 'failed' && attempt < deps.config.maxAttempts) {
+  const willRetry = result.outcome === 'failed' && result.retryable === true && attempt < deps.config.maxAttempts;
+  if (willRetry) {
     result.reasons.push(`tentativa ${attempt} de ${deps.config.maxAttempts}: nova tentativa no próximo poll`);
   }
 
   const finishedAt = deps.now();
   await ledger.finish(
     request.id,
-    { status: result.outcome, reasons: result.reasons, costUsd: result.costUsd, commit: result.commit },
+    {
+      status: result.outcome,
+      reasons: result.reasons,
+      costUsd: result.costUsd,
+      commit: result.commit,
+      retryable: result.retryable === true,
+    },
     finishedAt,
   );
 
@@ -476,7 +503,7 @@ export async function pollOnce(deps: PipelineDeps): Promise<PollReport> {
     for (const loaded of scan.approved) {
       const { id } = loaded.request;
       const entry = ledger.get(id);
-      const retryable = entry?.status === 'failed' && entry.attempt < deps.config.maxAttempts;
+      const retryable = entry?.status === 'failed' && entry.retryable === true && entry.attempt < deps.config.maxAttempts;
       if (entry && !retryable) {
         report.alreadyHandled.push(id);
         continue;
