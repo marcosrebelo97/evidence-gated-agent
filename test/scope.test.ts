@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { branchName, findForbidden, globToRegExp, slugify } from '../src/scope.js';
+import { branchName, findForbidden, globToRegExp, mentionsPath, slugify } from '../src/scope.js';
 
 describe('findForbidden', () => {
   const patterns = ['.env', '.env.*', '**/*.pem', 'infra/secrets/**'];
@@ -22,6 +22,30 @@ describe('findForbidden', () => {
 
   it('lets ordinary files through', () => {
     expect(findForbidden(['src/env.ts', 'docs/.envrc.md', 'infra/main.tf', 'README.md'], patterns)).toEqual([]);
+  });
+});
+
+describe('findForbidden — ignoreCase', () => {
+  it('catches other spellings only when asked', () => {
+    expect(findForbidden(['readme.md', 'docs/License', '.ENV'], ['README*', 'LICENSE*', '.env'])).toEqual([]);
+    expect(findForbidden(['readme.md', 'docs/License', '.ENV'], ['README*', 'LICENSE*', '.env'], { ignoreCase: true })).toEqual([
+      'readme.md',
+      'docs/License',
+      '.ENV',
+    ]);
+  });
+});
+
+describe('mentionsPath', () => {
+  it('matches a path as a whole, with the punctuation around it in prose', () => {
+    for (const text of ['Removido src/a.ts.', 'removi `src/a.ts`, que', '- src/a.ts: sem uso', '(src/a.ts)']) {
+      expect(mentionsPath(text, 'src/a.ts'), text).toBe(true);
+    }
+    for (const text of ['src/a.tsx', 'lib/src/a.ts', 'src/a.ts/b', 'src/a.ts-old']) {
+      expect(mentionsPath(text, 'src/a.ts'), text).toBe(false);
+    }
+    expect(mentionsPath('removido data.ts', 'a.ts')).toBe(false);
+    expect(mentionsPath('a+b(1).txt saiu', 'a+b(1).txt')).toBe(true);
   });
 });
 

@@ -3,7 +3,7 @@ function escapeRegExp(text: string): string {
 }
 
 /** Minimal glob: "**" crosses directories, "*" and "?" stay inside one path segment. */
-export function globToRegExp(pattern: string): RegExp {
+export function globToRegExp(pattern: string, ignoreCase = false): RegExp {
   let source = '';
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i] as string;
@@ -21,22 +21,31 @@ export function globToRegExp(pattern: string): RegExp {
       source += escapeRegExp(char);
     }
   }
-  return new RegExp(`^${source}$`);
+  return new RegExp(`^${source}$`, ignoreCase ? 'i' : '');
 }
 
 /**
  * Returns the changed files that match a forbidden pattern.
  * Patterns without "/" match the file name in any directory (".env" catches "api/.env").
+ * With ignoreCase, "README*" also catches "readme.md": for lists where a miss is the risk.
  */
-export function findForbidden(files: readonly string[], patterns: readonly string[]): string[] {
+export function findForbidden(files: readonly string[], patterns: readonly string[], options: { ignoreCase?: boolean } = {}): string[] {
   const matchers = patterns.map((pattern) => ({
     byName: !pattern.includes('/'),
-    regexp: globToRegExp(pattern),
+    regexp: globToRegExp(pattern, options.ignoreCase),
   }));
   return files.filter((file) => {
     const name = file.split('/').pop() ?? file;
     return matchers.some(({ byName, regexp }) => regexp.test(byName ? name : file));
   });
+}
+
+/**
+ * Whether a text names a path as a whole: "src/a.ts" is in "removi `src/a.ts`." but not in
+ * "src/a.tsx" or "lib/src/a.ts"; "a.ts" is not in "data.ts".
+ */
+export function mentionsPath(text: string, path: string): boolean {
+  return new RegExp(`(?<![\\w./-])${escapeRegExp(path)}(?![\\w/-]|\\.\\w)`).test(text);
 }
 
 /** Branch-safe slug: no accents, lowercase, dash-separated. */

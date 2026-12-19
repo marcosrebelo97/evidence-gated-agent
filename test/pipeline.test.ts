@@ -61,6 +61,7 @@ describe('pollOnce — publication', () => {
   });
 
   it('tells the reviewer which test files the commit deletes, and still publishes by default', async () => {
+    h.agent.report = 'Removidos test/a.test.ts e src/old.ts.';
     h.agent.effect = { commitsAhead: 1, changedFiles: ['test/a.test.ts', 'src/b.ts'], removals: { deleted: ['test/a.test.ts', 'src/old.ts'], renamed: [] } };
     await h.addRequest(approved());
     const [run] = (await pollOnce(h.deps)).processed;
@@ -78,6 +79,48 @@ describe('pollOnce — publication', () => {
     expect(run?.reasons[0]).toMatch(/test files removed.*src\/feature\.test\.ts/);
     expect(h.gateRuns).toBe(0);
     expect(h.git.pushed).toEqual([]);
+  });
+
+  it('publishes an explained deletion and shows it to the reviewer', async () => {
+    h.agent.report = 'Removido `src/dead.ts`: ficou sem uso.';
+    h.agent.effect = { commitsAhead: 1, changedFiles: ['src/dead.ts'], removals: { deleted: ['src/dead.ts'], renamed: [] } };
+    await h.addRequest(approved());
+    const [run] = (await pollOnce(h.deps)).processed;
+    expect(run).toMatchObject({ outcome: 'published', deletedFiles: ['src/dead.ts'] });
+    expect(h.notifier.sent.at(-1)?.deletedFiles).toEqual(['src/dead.ts']);
+    const evidence = JSON.parse(await readFile(join(await runDirOf('REQ-1'), 'evidence.json'), 'utf8'));
+    expect(evidence).toMatchObject({ deletedFiles: ['src/dead.ts'], protectedRemoved: [], unexplainedDeletions: [] });
+  });
+
+  it.each([
+    ['a protected file', { deleted: ['db/migrations/001_init.sql'], renamed: [] }, 'Removido db/migrations/001_init.sql.', /protected paths deleted or renamed: db\/migrations\/001_init\.sql/],
+    ['a protected file renamed away', { deleted: [], renamed: [{ from: 'LICENSE', to: 'old/LICENSE.txt' }] }, '', /protected paths deleted or renamed: LICENSE/],
+    ['a deletion the report does not name', { deleted: ['src/dead.ts'], renamed: [] }, 'Limpeza feita.', /report does not explain: src\/dead\.ts/],
+    ['a deletion the report only seems to name', { deleted: ['src/a.ts'], renamed: [] }, 'Removido src/a.tsx e lib/src/a.ts.', /report does not explain: src\/a\.ts/],
+    ['a protected file in other case', { deleted: ['readme.md'], renamed: [] }, 'Removido readme.md.', /protected paths deleted or renamed: readme\.md/],
+    ['a protected file emptied or swapped for a link', { replaced: ['LICENSE'] }, '', /protected paths deleted or renamed: LICENSE/],
+  ])('does not publish %s, and skips the gates', async (_name, removals, report, reason) => {
+    h.agent.report = report;
+    h.agent.effect = { commitsAhead: 1, changedFiles: [], removals };
+    await h.addRequest(approved());
+    const [run] = (await pollOnce(h.deps)).processed;
+    expect(run?.outcome).toBe('rejected');
+    expect(run?.reasons.join('\n')).toMatch(reason);
+    expect(h.gateRuns).toBe(0);
+    expect(h.git.pushed).toEqual([]);
+  });
+
+  it('refuses any deletion when deletions.maxFiles is 0, and can drop the explanation rule', async () => {
+    h = await createHarness({ deletions: { maxFiles: 0 } });
+    h.agent.report = 'Removido src/dead.ts.';
+    h.agent.effect = { commitsAhead: 1, changedFiles: [], removals: { deleted: ['src/dead.ts'], renamed: [] } };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).processed[0]?.reasons).toEqual(['file deletion is disabled (deletions.maxFiles = 0): src/dead.ts']);
+
+    h = await createHarness({ deletions: { requireExplanation: false } });
+    h.agent.effect = { commitsAhead: 1, changedFiles: [], removals: { deleted: ['src/dead.ts'], renamed: [] } };
+    await h.addRequest(approved());
+    expect((await pollOnce(h.deps)).processed[0]?.outcome).toBe('published');
   });
 
   it('runs setup as trusted only on the untouched base, never on the agent commit', async () => {
@@ -171,11 +214,25 @@ describe('removed tests', () => {
   const patterns = ['**/test/**', '**/tests/**', '**/__tests__/**', '*.test.*', '*.spec.*', '*_test.*', '*_spec.*', 'test_*.*'];
 
   it('parses deletions and renames out of git name-status output', () => {
-    expect(parseRemovals('D\0test/a.test.ts\0R087\0test/b.test.ts\0docs/b.txt\0C100\0x\0y\0')).toEqual({
+    const z = '0'.repeat(40);
+    const a = 'a'.repeat(40);
+    const empty = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391';
+    const raw = [
+      `:100644 000000 ${a} ${z} D`, 'test/a.test.ts',
+      `:100644 100644 ${a} ${a} R087`, 'test/b.test.ts', 'docs/b.txt',
+      `:100644 100644 ${a} ${a} C100`, 'x', 'y',
+      `:100644 100644 ${a} ${a} M`, 'src/edited.ts',
+      `:100644 100644 ${a} ${empty} M`, 'README.md',
+      `:100644 120000 ${a} ${a} T`, 'LICENSE',
+      `:100644 160000 ${a} ${a} M`, 'vendor/lib',
+      '',
+    ].join('\0');
+    expect(parseRemovals(raw)).toEqual({
       deleted: ['test/a.test.ts'],
       renamed: [{ from: 'test/b.test.ts', to: 'docs/b.txt' }],
+      replaced: ['README.md', 'LICENSE', 'vendor/lib'],
     });
-    expect(parseRemovals('')).toEqual({ deleted: [], renamed: [] });
+    expect(parseRemovals('')).toEqual({ deleted: [], renamed: [], replaced: [] });
   });
 
   it('reports deleted tests and tests renamed out of the test patterns, not tests moved between them', () => {
@@ -188,6 +245,7 @@ describe('removed tests', () => {
             { from: 'test/c.test.ts', to: 'spec/c.spec.ts' },
             { from: 'src/d.ts', to: 'src/e.ts' },
           ],
+          replaced: [],
         },
         patterns,
       ),
@@ -197,7 +255,7 @@ describe('removed tests', () => {
   it('matches the default patterns in nested folders and common ecosystems, without false positives', () => {
     const tests = ['packages/x/test/a.js', 'src/test/java/FooTest.java', 'tests/unit/y.py', 'src/a.test.ts', 'foo_test.go', 'user_spec.rb', 'test_bar.py', 'web/__tests__/z.tsx'];
     const others = ['latest.json', 'contest.ts', 'attest/a.ts', 'src/testing.ts', 'docs/spec.md'];
-    expect(removedTests({ deleted: [...tests, ...others], renamed: [] }, h.config.testPaths)).toEqual(tests);
+    expect(removedTests({ deleted: [...tests, ...others], renamed: [], replaced: [] }, h.config.testPaths)).toEqual(tests);
   });
 });
 

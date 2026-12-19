@@ -16,7 +16,7 @@ export interface WorkspaceState {
   commitsAhead: number;
   dirtyFiles: string[];
   changedFiles: string[];
-  removals?: Removals;
+  removals?: Partial<Removals>;
 }
 
 export class FakeGit implements GitOps {
@@ -56,7 +56,7 @@ export class FakeGit implements GitOps {
   }
   async removals() {
     this.check('removals');
-    return this.state.removals ?? { deleted: [], renamed: [] };
+    return { deleted: [], renamed: [], replaced: [], ...this.state.removals };
   }
   async dirtyFiles() {
     this.check('dirtyFiles');

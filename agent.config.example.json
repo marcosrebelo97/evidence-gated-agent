@@ -19,6 +19,7 @@
       "--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "Task",
       "Bash(npm test:*)", "Bash(npx tsc:*)", "Bash(npx vitest:*)",
       "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)", "Bash(git commit:*)",
+      "Bash(git rm:*)",
       "--disallowedTools", "Bash(git push:*)", "WebFetch", "WebSearch"
     ],
     "timeoutMs": 1800000,
@@ -30,6 +31,7 @@
   ],
   "push": true,
   "onTestRemoval": "flag",
+  "deletions": { "maxFiles": 10, "requireExplanation": true },
   "maxAttempts": 1,
   "triage": { "enabled": false },
   "notices": { "started": false, "awaitingApproval": false },

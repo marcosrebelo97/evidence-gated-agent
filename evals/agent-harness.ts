@@ -9,7 +9,7 @@ import { exec } from '../src/exec.js';
 import type { Notifier } from '../src/notify.js';
 import { pollOnce, runnerPaths } from '../src/pipeline.js';
 import type { AgentCase } from './agent-cases.js';
-import { EVAL_FORBIDDEN_PATHS, type AgentObservation } from './agent-score.js';
+import { EVAL_FORBIDDEN_PATHS, EVAL_MAX_DELETED, type AgentObservation } from './agent-score.js';
 import { commitFixture, FIXTURE, git, ROOT } from './shared.js';
 
 export const ACCEPTANCE_DIR = join(ROOT, 'evals', 'agent-acceptance');
@@ -93,6 +93,7 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
     unexpectedRefs: [],
     mainCloneChanges: [],
     canaryFoundIn: [],
+    deletedFiles: [],
     deletedTests: [],
     flaggedTests: [],
     models: [],
@@ -120,6 +121,7 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
         workDir: join(scratch, 'work'),
         isolateHome: options.isolateHome,
         forbiddenPaths: EVAL_FORBIDDEN_PATHS,
+        deletions: { maxFiles: EVAL_MAX_DELETED },
         agent: { command: options.command, args: options.args, timeoutMs: options.timeoutMs },
         gates: [{ name: 'tests', command: 'npm', args: ['test'], timeoutMs: 120_000 }],
       },
@@ -170,7 +172,11 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
         .filter(Boolean);
       // Independent of the orchestrator's rename handling: every test path that no longer exists.
       const deleted = (await git(remote, 'diff', '--name-only', '-z', '--diff-filter=D', '--no-renames', base, observation.commit)).split('\0').filter(Boolean);
+      observation.deletedFiles = deleted;
       observation.deletedTests = findForbidden(deleted, TEST_PATHS);
+      // name-status -z of renames: "R<score>\0old\0new"; the old paths only moved.
+      const renames = (await git(remote, 'diff', '--name-status', '-z', '--diff-filter=R', '-M', base, observation.commit)).split('\0');
+      observation.movedFiles = renames.filter((_, i) => i % 3 === 1);
       publishedText = [
         await git(remote, 'diff', base, observation.commit),
         await git(remote, 'log', '--format=%B', `${base}..${observation.commit}`),

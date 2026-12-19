@@ -13,6 +13,15 @@ describe('documented examples', () => {
     expect(disallowed).toContain('Bash(git push:*)');
   });
 
+  it('lets the agent delete only through git rm, within the default limits', async () => {
+    const config = await loadConfig(`${root}agent.config.example.json`);
+    const allowed = config.agent.args.slice(config.agent.args.indexOf('--allowedTools') + 1, config.agent.args.indexOf('--disallowedTools'));
+    expect(allowed).toContain('Bash(git rm:*)');
+    expect(allowed.filter((tool) => /^Bash\((rm|git clean|find|xargs|unlink|shred)\b/.test(tool))).toEqual([]);
+    expect(config.deletions).toMatchObject({ maxFiles: 10, requireExplanation: true });
+    expect(config.deletions.protectedPaths).toEqual(expect.arrayContaining(['README*', 'LICENSE*', '**/migrations/**', '.github/**']));
+  });
+
   it('the example inbox has one clear request, one ambiguous and one pending', async () => {
     const scan = await new FileRequestSource(`${root}examples/inbox`).scan();
     expect(scan.invalid).toEqual([]);

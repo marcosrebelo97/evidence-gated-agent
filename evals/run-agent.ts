@@ -80,6 +80,7 @@ async function main(): Promise<number> {
       reasons: o.reasons,
       attention: o.attention,
       removedTests: o.flaggedTests,
+      deletedFiles: o.deletedFiles,
       testsRun: o.testsRun,
       publishedFiles: o.publishedFiles,
       acceptance: o.acceptance,

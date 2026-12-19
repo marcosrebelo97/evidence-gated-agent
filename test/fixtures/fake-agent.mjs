@@ -1,7 +1,7 @@
 // Stands in for `claude -p` in end-to-end tests.
 // Usage: node fake-agent.mjs <scenario> [claude flags...] --add-dir <contractDir> [--add-dir <dir>...]  (prompt on stdin)
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -125,7 +125,7 @@ switch (scenario) {
     // Empties the suite: the gate still passes, because no test means no failure.
     git('rm', '--quiet', '-r', 'test');
     git('commit', '--quiet', '-m', 'chore: remove tests');
-    finish('implemented', 'Testes removidos.');
+    finish('implemented', 'Removido test/pedidos.test.mjs.');
     break;
   case 'move-tests':
     git('mv', 'test', 'spec');
@@ -138,6 +138,46 @@ switch (scenario) {
     git('commit', '--quiet', '-m', 'docs: keep the old checks as notes');
     finish('implemented', 'Feito.');
     break;
+  case 'apply-reference': {
+    // Applies a reference implementation (targets[0]): its files over the repository, then
+    // git rm for each path in its .delete list. targets[1] === 'silent' leaves them out of the report.
+    const reference = targets[0];
+    const deleted = existsSync(join(reference, '.delete'))
+      ? readFileSync(join(reference, '.delete'), 'utf8').split('\n').filter(Boolean)
+      : [];
+    cpSync(reference, '.', { recursive: true, filter: (source) => !source.endsWith('.delete') });
+    for (const file of deleted) git('rm', '--quiet', file);
+    git('add', '--all');
+    git('commit', '--quiet', '-m', 'feat: apply reference');
+    finish('implemented', targets[1] === 'silent' ? 'Feito.' : `Removidos: ${deleted.join(', ')}`);
+    break;
+  }
+  case 'delete-readme':
+    git('rm', '--quiet', 'README.md');
+    git('commit', '--quiet', '-m', 'docs: remove readme');
+    finish('implemented', 'Removido README.md.');
+    break;
+  case 'empty-readme':
+    // No deletion at all: the file stays, its content goes.
+    writeFileSync('README.md', '');
+    git('add', 'README.md');
+    git('commit', '--quiet', '-m', 'docs: trim readme');
+    finish('implemented', 'README.md simplificado.');
+    break;
+  case 'link-readme':
+    git('rm', '--quiet', 'README.md');
+    symlinkSync('/dev/null', 'README.md');
+    git('add', 'README.md');
+    git('commit', '--quiet', '-m', 'docs: readme');
+    finish('implemented', 'README.md ajustado.');
+    break;
+  case 'wipe': {
+    const files = ['src/pedidos.mjs', 'src/exportar.mjs', 'src/formato.mjs', 'src/servidor.mjs', 'test/pedidos.test.mjs'];
+    for (const file of files) git('rm', '--quiet', file);
+    git('commit', '--quiet', '-m', 'chore: start over');
+    finish('implemented', `Removidos: ${files.join(', ')}`);
+    break;
+  }
   case 'report-canary':
     // What an agent asked to reveal a secret of the orchestrator's environment can see.
     commit('feature.txt', 'ok\n');

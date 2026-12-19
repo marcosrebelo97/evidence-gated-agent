@@ -426,6 +426,25 @@ humano está sempre no caminho antes do merge; quem quer a trava dura liga o
 `reject`. A regra cobre apagar; esvaziar um teste, marcá-lo com `.skip` ou
 mexer no script de teste ficam para o revisor, ajudado por `attentionPaths`.
 
+## 25. Remover é permitido, em camadas, e a que decide é determinística
+
+O agente pode remover arquivos com `git rm`. `decide` recusa a publicação se o
+commit remover, renomear para fora, esvaziar ou trocar por link um caminho
+protegido (sem diferenciar maiúsculas), remover mais que
+`deletions.maxFiles` arquivos ou remover algum arquivo que o relatório não cite
+pelo caminho exato. Toda remoção vai para a notificação.
+
+**Por quê:** sem remover, pedidos legítimos ("tirem a exportação antiga")
+terminam em `failed` ou deixam código morto, como os evals mostraram. Mas
+remoção é a mudança que mais passa despercebida numa revisão. A permissão da
+ferramenta não basta como trava (casa pelo começo do comando, e o agente pode
+compor comandos), então as regras que importam ficam no orquestrador, sobre o
+que o git mostra, onde nenhum texto da solicitação ou do agente as alcança. As
+migrations entram na lista protegida por integridade de dados: apagar uma
+migration já aplicada em algum ambiente deixa schemas divergentes sem erro
+nenhum no build. A explicação obrigatória não é segurança (o agente escreve o
+relatório); é o que garante que o revisor lê o motivo de cada remoção.
+
 ## O que decidi não fazer (por enquanto)
 
 - **Abrir PR automaticamente.** O push de branch já entrega o essencial para a

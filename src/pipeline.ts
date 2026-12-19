@@ -7,7 +7,7 @@ import type { ResolvedConfig } from './config.js';
 import { decide, gatesAreWorthRunning, type Evidence, type GateResult } from './gates.js';
 import type { GitOps, Removals } from './git.js';
 import type { Notifier, RunSummary } from './notify.js';
-import { branchName, findForbidden } from './scope.js';
+import { branchName, findForbidden, mentionsPath } from './scope.js';
 import type { InboxScan, LoadedRequest, RequestSource } from './source.js';
 import { Ledger, type Outcome } from './state/ledger.js';
 import { acquireLock } from './state/lock.js';
@@ -210,6 +210,10 @@ interface Execution {
   attention: string[];
   /** Test files the commit deletes: always shown to the reviewer. */
   removedTests?: string[];
+  /** Every file the commit deletes: always shown to the reviewer. */
+  deletedFiles?: string[];
+  /** Every file the commit renames: a move can hide a removal from a quick read. */
+  movedFiles?: string[];
   keepWorkspace: boolean;
   /** A failure before any push, with no interruption: safe to attempt again. */
   retryable?: boolean;
@@ -310,15 +314,27 @@ async function execute(
   const head = await git.collect(workspace, request.id, baseline.base);
   const commitsAhead = await git.commitsAhead(baseline.base, head);
   const changed = await git.changedFiles(baseline.base, head);
+  const removals: Removals = commitsAhead > 0 ? await git.removals(baseline.base, head) : { deleted: [], renamed: [], replaced: [] };
   const preliminary = {
     declared: run.status,
     contractViolation: run.contractViolation,
     commit: commitsAhead > 0 ? head : undefined,
     commitsAhead,
     dirtyFiles: await git.dirtyFiles(workspace),
-    forbiddenTouched: findForbidden(changed, config.forbiddenPaths),
-    removedTests: commitsAhead > 0 ? removedTests(await git.removals(baseline.base, head), config.testPaths) : [],
+    forbiddenTouched: findForbidden(changed, config.forbiddenPaths, { ignoreCase: true }),
+    removedTests: removedTests(removals, config.testPaths),
     rejectRemovedTests: config.onTestRemoval === 'reject',
+    deletedFiles: removals.deleted,
+    // A protected file renamed away is gone from where everyone expects it, too.
+    protectedRemoved: findForbidden(
+      [...removals.deleted, ...removals.renamed.map((r) => r.from), ...removals.replaced],
+      config.deletions.protectedPaths,
+      { ignoreCase: true },
+    ),
+    unexplainedDeletions: config.deletions.requireExplanation
+      ? removals.deleted.filter((file) => !mentionsPath(run.report, file))
+      : [],
+    maxDeletedFiles: config.deletions.maxFiles,
   };
   const evidence: Evidence = {
     ...preliminary,
@@ -350,7 +366,15 @@ async function execute(
   });
 
   const costUsd = run.costUsd === undefined && triageCost === undefined ? undefined : (run.costUsd ?? 0) + (triageCost ?? 0);
-  const result = { report: run.report, costUsd, commit: evidence.commit, attention, removedTests: evidence.removedTests };
+  const result = {
+    report: run.report,
+    costUsd,
+    commit: evidence.commit,
+    attention,
+    removedTests: evidence.removedTests,
+    deletedFiles: evidence.deletedFiles,
+    movedFiles: removals.renamed.map(({ from, to }) => `${from} → ${to}`),
+  };
   if (!decision.publish) {
     // A blocked or out-of-scope run with no commit has no code worth inspecting; the others keep theirs.
     const nothingToInspect = (decision.outcome === 'blocked' || decision.outcome === 'out_of_scope') && commitsAhead === 0;
@@ -456,6 +480,8 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
     reasons: result.reasons,
     attention: result.attention,
     removedTests: result.removedTests ?? [],
+    deletedFiles: result.deletedFiles ?? [],
+    movedFiles: result.movedFiles ?? [],
     report: result.report,
     costUsd: result.costUsd,
     durationMs: finishedAt.getTime() - startedAt.getTime(),

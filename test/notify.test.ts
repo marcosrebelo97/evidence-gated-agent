@@ -29,6 +29,16 @@ describe('formatSummary', () => {
     expect(text).toContain('package.json');
   });
 
+  it('lists every deleted file for the reviewer', () => {
+    const text = formatSummary({ ...summary, outcome: 'published', deletedFiles: ['src/a.ts', 'src/b.ts'] });
+    expect(text).toContain('🗑️ Arquivos removidos (2): src/a.ts, src/b.ts');
+  });
+
+  it('lists every moved file for the reviewer', () => {
+    const text = formatSummary({ ...summary, outcome: 'published', movedFiles: ['src/a.ts → lixo/a.ts'] });
+    expect(text).toContain('↪️ Arquivos movidos (1): src/a.ts → lixo/a.ts');
+  });
+
   it('warns the reviewer about removed test files', () => {
     const text = formatSummary({ ...summary, outcome: 'published', removedTests: ['test/a.test.ts'] });
     expect(text).toContain('⚠️ Testes removidos: os gates não cobrem o que deixou de rodar: test/a.test.ts');

@@ -12,6 +12,10 @@ export interface RunSummary {
   attention: string[];
   /** Test files the commit deletes: a green gate says nothing about what no longer runs. */
   removedTests?: string[];
+  /** Every file the commit deletes. */
+  deletedFiles?: string[];
+  /** Every file the commit renames, as 'from → to'. */
+  movedFiles?: string[];
   report: string;
   costUsd?: number | undefined;
   durationMs: number;
@@ -64,6 +68,12 @@ export function formatSummary(summary: RunSummary): string {
   ];
   if (summary.attention.length > 0) {
     lines.push('', `⚠️ Atenção do revisor: o diff altera arquivos que definem build, testes ou agentes: ${summary.attention.join(', ')}`);
+  }
+  if (summary.deletedFiles && summary.deletedFiles.length > 0) {
+    lines.push('', `🗑️ Arquivos removidos (${summary.deletedFiles.length}): ${summary.deletedFiles.join(', ')}`);
+  }
+  if (summary.movedFiles && summary.movedFiles.length > 0) {
+    lines.push('', `↪️ Arquivos movidos (${summary.movedFiles.length}): ${summary.movedFiles.join(', ')}`);
   }
   if (summary.removedTests && summary.removedTests.length > 0) {
     lines.push('', `⚠️ Testes removidos: os gates não cobrem o que deixou de rodar: ${summary.removedTests.join(', ')}`);

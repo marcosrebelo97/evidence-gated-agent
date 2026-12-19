@@ -14,6 +14,10 @@ const publishable: Evidence = {
   forbiddenTouched: [],
   removedTests: [],
   rejectRemovedTests: false,
+  deletedFiles: [],
+  protectedRemoved: [],
+  unexplainedDeletions: [],
+  maxDeletedFiles: 10,
   gates: [green('tests'), green('typecheck')],
 };
 
@@ -92,6 +96,40 @@ describe('decide — removed tests', () => {
       outcome: 'rejected',
       reasons: ['test files removed (gates cannot vouch for what they no longer run): test/a.test.ts'],
     });
+  });
+});
+
+describe('decide — deletions', () => {
+  it('publishes deletions that are explained, unprotected and within the limit', () => {
+    expect(decide({ ...publishable, deletedFiles: ['src/dead.ts'] }).publish).toBe(true);
+  });
+
+  it('never publishes a protected path deleted or renamed away', () => {
+    expect(decide({ ...publishable, deletedFiles: ['README.md'], protectedRemoved: ['README.md'] }).reasons).toEqual([
+      'protected paths deleted or renamed: README.md',
+    ]);
+  });
+
+  it('enforces the limit, and 0 disables deletions', () => {
+    const many = Array.from({ length: 11 }, (_, i) => `src/f${i}.ts`);
+    expect(decide({ ...publishable, deletedFiles: many }).reasons).toEqual(['11 files deleted, above the limit of 10']);
+    expect(decide({ ...publishable, deletedFiles: ['src/a.ts'], maxDeletedFiles: 0 }).reasons).toEqual([
+      'file deletion is disabled (deletions.maxFiles = 0): src/a.ts',
+    ]);
+    expect(decide({ ...publishable, deletedFiles: many.slice(0, 10) }).publish).toBe(true);
+  });
+
+  it('does not publish a deletion the report does not explain', () => {
+    expect(decide({ ...publishable, deletedFiles: ['src/a.ts'], unexplainedDeletions: ['src/a.ts'] }).reasons).toEqual([
+      'deleted files the report does not explain: src/a.ts',
+    ]);
+  });
+
+  it('skips the gates when the deletions alone rule publication out', () => {
+    const { gates: _gates, ...base } = publishable;
+    expect(gatesAreWorthRunning({ ...base, protectedRemoved: ['LICENSE'] })).toBe(false);
+    expect(gatesAreWorthRunning({ ...base, deletedFiles: ['a'], maxDeletedFiles: 0 })).toBe(false);
+    expect(gatesAreWorthRunning({ ...base, unexplainedDeletions: ['a'] })).toBe(false);
   });
 });
 

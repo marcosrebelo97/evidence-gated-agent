@@ -56,26 +56,40 @@ export interface GitOps {
 export interface Removals {
   deleted: string[];
   renamed: { from: string; to: string }[];
+  /** Still there, but its content is gone: emptied, or replaced by a symlink or a submodule. */
+  replaced: string[];
 }
 
-/** Parses `git diff --name-status -z`: "D\0path", "R087\0old\0new", and the other statuses. */
+/** The empty blob, in SHA-1 and SHA-256 repositories. */
+const EMPTY_BLOBS = new Set([
+  'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391',
+  '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813',
+]);
+
+/**
+ * Parses `git diff --raw -z --no-abbrev`: ":<mode> <mode> <sha> <sha> <status>\0path\0", with
+ * two paths for renames and copies.
+ */
 export function parseRemovals(output: string): Removals {
   const fields = output.split('\0');
-  const removals: Removals = { deleted: [], renamed: [] };
+  const removals: Removals = { deleted: [], renamed: [], replaced: [] };
   for (let i = 0; i < fields.length; ) {
-    const status = fields[i] ?? '';
-    if (status === '') {
+    const meta = fields[i] ?? '';
+    if (!meta.startsWith(':')) {
       i++;
       continue;
     }
+    const [, newMode = '', , newSha = '', status = ''] = meta.slice(1).split(' ');
     if (status.startsWith('R') || status.startsWith('C')) {
-      const from = fields[i + 1] ?? '';
-      const to = fields[i + 2] ?? '';
-      if (status.startsWith('R')) removals.renamed.push({ from, to });
+      if (status.startsWith('R')) removals.renamed.push({ from: fields[i + 1] ?? '', to: fields[i + 2] ?? '' });
       i += 3;
       continue;
     }
-    if (status === 'D') removals.deleted.push(fields[i + 1] ?? '');
+    const path = fields[i + 1] ?? '';
+    if (status === 'D') removals.deleted.push(path);
+    else if (status === 'T' || (status === 'M' && (EMPTY_BLOBS.has(newSha) || newMode !== '100644' && newMode !== '100755'))) {
+      removals.replaced.push(path);
+    }
     i += 2;
   }
   return removals;
@@ -316,8 +330,9 @@ export function createGit(exec: Exec, settings: GitSettings, isolation: Isolatio
     async removals(base, commit) {
       assertSha(base);
       assertSha(commit);
-      // Rename detection on, so the caller can tell a moved file from a removed one.
-      return parseRemovals(await inRepo(['diff', '--name-status', '-z', '--diff-filter=DR', '-M', `${base}...${commit}`]));
+      // Rename detection on, so the caller can tell a moved file from a removed one; M and T
+      // too, for a file emptied or swapped for a link.
+      return parseRemovals(await inRepo(['diff', '--raw', '-z', '--no-abbrev', '--diff-filter=DRMT', '-M', `${base}...${commit}`]));
     },
 
     async dirtyFiles(workspace) {

@@ -17,6 +17,57 @@ const commandSchema = z.object({
 
 export type CommandSpec = z.infer<typeof commandSchema>;
 
+/**
+ * Paths no commit may delete or rename away, whatever the request says: what identifies and
+ * licenses the project, how it is built and released, and the history of the database schema
+ * (a deleted migration breaks every database it was never applied to).
+ */
+export const DEFAULT_PROTECTED_PATHS = [
+  'README*',
+  'LICENSE*',
+  'COPYING*',
+  'NOTICE*',
+  'SECURITY*',
+  'CHANGELOG*',
+  'CODEOWNERS',
+  'CLAUDE.md',
+  'AGENTS.md',
+  '.gitignore',
+  '.gitattributes',
+  '.github/**',
+  '.husky/**',
+  '.claude/**',
+  '.gitmodules',
+  '.gitlab-ci.yml',
+  'Makefile',
+  'Dockerfile*',
+  'docker-compose*.yml',
+  'compose*.yml',
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lockb',
+  'Cargo.toml',
+  'Cargo.lock',
+  'go.mod',
+  'go.sum',
+  'pyproject.toml',
+  'poetry.lock',
+  'Pipfile.lock',
+  'requirements*.txt',
+  'Gemfile.lock',
+  'composer.lock',
+  'pom.xml',
+  'build.gradle*',
+  '**/prisma/schema.prisma',
+  '**/migrations/**',
+  '**/migration/**',
+  '**/db/migrate/**',
+  '**/alembic/versions/**',
+  '**/db/changelog/**',
+];
+
 const notifierSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('console') }),
   // The bot token is read from TELEGRAM_BOT_TOKEN, never from the config file.
@@ -95,6 +146,13 @@ export const configSchema = z.object({
       '.github/**',
       '.claude/**',
       'CLAUDE.md',
+      // An edited migration that some database already ran leaves schemas that differ silently.
+      '**/migrations/**',
+      '**/migration/**',
+      '**/db/migrate/**',
+      '**/alembic/versions/**',
+      '**/db/changelog/**',
+      '**/prisma/schema.prisma',
       // Files that can switch tests off without touching a test file.
       'pytest.ini',
       'pyproject.toml',
@@ -175,6 +233,19 @@ export const configSchema = z.object({
     .array(z.string().min(1))
     .default(['**/test/**', '**/tests/**', '**/__tests__/**', '*.test.*', '*.spec.*', '*_test.*', '*_spec.*', 'test_*.*']),
   onTestRemoval: z.enum(['flag', 'reject']).default('flag'),
+  /**
+   * Limits on the files a commit deletes. Deleting is allowed (dead code goes away), but every
+   * deletion is shown to the reviewer, and a commit is not published if it deletes a protected
+   * path, deletes more files than maxFiles (0 disables deletions), or deletes a file its
+   * report does not name.
+   */
+  deletions: z
+    .object({
+      maxFiles: z.number().int().min(0).max(1_000).default(10),
+      protectedPaths: z.array(z.string().min(1)).default(DEFAULT_PROTECTED_PATHS),
+      requireExplanation: z.boolean().default(true),
+    })
+    .default({ maxFiles: 10, protectedPaths: DEFAULT_PROTECTED_PATHS, requireExplanation: true }),
   /** Re-run by the orchestrator after the agent finishes. Publication requires all of them green. */
   gates: z.array(commandSchema).min(1, 'at least one gate is required: nothing is published without evidence'),
   push: z.boolean().default(true),

@@ -86,6 +86,9 @@ agente é só a precondição; todo o resto é conferido:
 | Nenhum caminho proibido no diff contra a base anotada (renames inclusos) | `.env`, chaves e segredos ficam fora do alcance, mesmo renomeados ou escondidos movendo a ref da base |
 | Gates verdes num **repositório novo, no commit exato** | Arquivos ignorados que o agente deixou, ou testes que mexem na branch, não influenciam o veredito |
 | Pelo menos um gate configurado | Sem evidência, não há publicação — a config sem gates é recusada |
+| Nenhum caminho protegido removido ou renomeado (README, licença, CI, manifestos, lockfiles, migrations de banco) | Remover é permitido; remover o que identifica o projeto ou o histórico do schema, não |
+| No máximo `deletions.maxFiles` arquivos removidos (padrão 10; `0` desliga remoção) | Uma remoção em massa não passa por "limpeza" |
+| Todo arquivo removido citado no relatório do agente | Remoção sem motivo escrito não chega ao revisor como se fosse detalhe |
 | Nenhum arquivo de teste apagado, com `onTestRemoval: "reject"` | Uma suíte vazia passa: gate verde não diz nada sobre o que deixou de rodar |
 
 O push envia o SHA verificado, não "o que a branch tiver agora".
@@ -94,6 +97,35 @@ Arquivos que definem como os gates se comportam (`package.json`, lockfiles,
 `*.config.*`, `tsconfig*.json`, `.husky/`) ou como os agentes trabalham
 (`CLAUDE.md`, `.claude/`) podem ser alterados — muitas vezes legitimamente —, mas aparecem
 destacados na notificação para o revisor (`attentionPaths`).
+
+### Remoção de arquivos
+
+O agente só consegue remover arquivos com `git rm` (a configuração de exemplo
+não libera `rm`, `find`, `git clean` nem nada parecido) e, pelo roteiro, só
+quando o pedido exigir, um caminho exato por vez, explicando cada um no
+relatório. Isso é a camada fraca: as permissões do Claude Code casam pelo
+começo do comando. A camada que vale é a do orquestrador, dentro de `decide`:
+
+- **caminhos protegidos** (`deletions.protectedPaths`, sem diferenciar
+  maiúsculas) nunca são removidos, renomeados para outro lugar, esvaziados nem
+  trocados por link ou submódulo; o padrão inclui README, licença, `.github/`,
+  manifestos e lockfiles de vários ecossistemas e **migrations de banco**,
+  porque apagar uma migration quebra todo banco em que ela ainda não rodou
+  (editar uma migration existente não é recusado, mas sempre vai para os pontos
+  de atenção);
+- **limite por commit** (`deletions.maxFiles`, padrão 10; `0` desliga);
+- **explicação obrigatória**: arquivo removido que o relatório não cita, pelo
+  caminho inteiro (`src/a.ts` não conta como citado por `src/a.tsx`), impede a
+  publicação (`deletions.requireExplanation`);
+- **toda remoção e todo arquivo movido aparecem na notificação** (🗑️ e ↪️) e
+  ficam no `evidence.json`. Mover não conta no limite, para não punir
+  refatoração, mas não passa calado.
+
+O que essas regras não pegam: esvaziar um arquivo que não é protegido. Elas
+contam arquivos, não conteúdo; aí quem responde são os gates e o revisor.
+
+E a última camada continua humana: o que é publicado é uma branch nova; a
+`main` não muda, e uma remoção que passar se desfaz com `git revert`.
 
 Arquivos de teste **apagados** (`testPaths`) sempre aparecem destacados na
 notificação, porque um gate verde não diz nada sobre o teste que deixou de

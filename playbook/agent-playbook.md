@@ -26,6 +26,14 @@ Anexos (prints de tela, logs), para abrir com a ferramenta de leitura:
 - Não acesse bancos de dados nem serviços externos: valide só com testes e build.
 - Não leia nem altere `.env*`, chaves, segredos ou credenciais.
 - Use `git add` com caminhos explícitos — nunca `git add -A` nem `git add .`.
+- Remova arquivo só quando a solicitação exigir (código que ficou sem uso pela
+  mudança, funcionalidade que o pedido manda tirar). Use `git rm` com o caminho
+  exato de cada arquivo — nunca uma pasta inteira, curingas ou `-r`. Nunca
+  remova, esvazie, mova nem troque por link os arquivos que identificam o
+  projeto (README, licença), o build e o CI (manifestos, lockfiles, pipelines)
+  ou o histórico do banco (migrations), e nunca edite uma migration existente:
+  mudança de schema é migration nova. O orquestrador recusa esses casos. Na
+  dúvida sobre remover, não remova: pergunte (`blocked`).
 - Não reformate código que a mudança não exigiu.
 - Escreva os arquivos de contrato apenas em `{{CONTRACT_DIR}}`, nunca no repositório.
 
@@ -59,14 +67,16 @@ Anexos (prints de tela, logs), para abrir com a ferramenta de leitura:
 9. **Commitar** — um commit cirúrgico, mensagem no padrão conventional commits,
    com `git add` explícito. Nada pode ficar sem commit no repositório.
 10. **Relatar** — escreva `{{REPORT_FILE}}` em pt-BR com: o que foi pedido; o que
-   foi feito (arquivos tocados); como foi validado; o que o review encontrou e
+   foi feito (arquivos tocados); **cada arquivo removido, com o caminho exato
+   e o motivo**; como foi validado; o que o review encontrou e
    corrigiu; pontos de atenção para o revisor humano.
 11. **Status** — escreva em `{{STATUS_FILE}}` exatamente uma palavra:
     `implemented`, `blocked`, `out_of_scope` ou `failed`.
 
 ## Significado de cada status
 
-- `implemented` — commit feito, suíte e type-check verdes, nada sem commit.
+- `implemented` — commit feito, suíte e type-check verdes, nada sem commit, e
+  todo arquivo removido citado no relatório.
 - `blocked` — nenhuma linha de código alterada; o relatório traz as perguntas.
 - `out_of_scope` — nenhuma linha de código alterada; o relatório explica por
   que a solicitação não é uma mudança de código neste repositório.
@@ -74,5 +84,6 @@ Anexos (prints de tela, logs), para abrir com a ferramenta de leitura:
   onde parou e o que descobriu.
 
 O orquestrador não confia na sua autodeclaração: ele confere o commit no git,
-verifica o escopo e reexecuta os gates por conta própria antes de qualquer
+verifica o escopo e as remoções (caminhos protegidos, limite de arquivos e se
+cada um está no relatório) e reexecuta os gates por conta própria antes de qualquer
 push. Declarar `implemented` sem evidência só gera rejeição.

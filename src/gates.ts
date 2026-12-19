@@ -74,7 +74,32 @@ export interface Evidence {
   /** Test files the commit deletes, and whether that alone prevents publication. */
   removedTests: string[];
   rejectRemovedTests: boolean;
+  /** Files the commit deletes (a rename is not a deletion). */
+  deletedFiles: string[];
+  /** Protected paths the commit deletes or renames away. */
+  protectedRemoved: string[];
+  /** Deleted files the agent's report does not name. */
+  unexplainedDeletions: string[];
+  /** 0 means the commit may not delete anything. */
+  maxDeletedFiles: number;
   gates: GateResult[];
+}
+
+/** Why the commit's deletions alone prevent publication. Empty when they are acceptable. */
+export function deletionProblems(e: Omit<Evidence, 'gates'>): string[] {
+  const problems: string[] = [];
+  if (e.protectedRemoved.length > 0) problems.push(`protected paths deleted or renamed: ${e.protectedRemoved.join(', ')}`);
+  if (e.deletedFiles.length > e.maxDeletedFiles) {
+    problems.push(
+      e.maxDeletedFiles === 0
+        ? `file deletion is disabled (deletions.maxFiles = 0): ${e.deletedFiles.join(', ')}`
+        : `${e.deletedFiles.length} files deleted, above the limit of ${e.maxDeletedFiles}`,
+    );
+  }
+  if (e.unexplainedDeletions.length > 0) {
+    problems.push(`deleted files the report does not explain: ${e.unexplainedDeletions.join(', ')}`);
+  }
+  return problems;
 }
 
 export type Decision =
@@ -88,7 +113,8 @@ export function gatesAreWorthRunning(e: Omit<Evidence, 'gates'>): boolean {
     e.commitsAhead > 0 &&
     e.dirtyFiles.length === 0 &&
     e.forbiddenTouched.length === 0 &&
-    !(e.rejectRemovedTests && e.removedTests.length > 0)
+    !(e.rejectRemovedTests && e.removedTests.length > 0) &&
+    deletionProblems(e).length === 0
   );
 }
 
@@ -127,6 +153,7 @@ export function decide(e: Evidence): Decision {
   if (e.rejectRemovedTests && e.removedTests.length > 0) {
     reasons.push(`test files removed (gates cannot vouch for what they no longer run): ${e.removedTests.join(', ')}`);
   }
+  reasons.push(...deletionProblems(e));
   for (const gate of e.gates.filter((g) => !g.passed)) {
     reasons.push(`gate "${gate.name}" failed (${gate.timedOut ? 'timeout' : `exit ${gate.exitCode}`})`);
   }
