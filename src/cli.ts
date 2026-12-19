@@ -43,6 +43,7 @@ async function main(): Promise<number> {
           pending: report.pending.length,
           invalid: report.invalid.length,
           recovered: report.recovered,
+          ...(report.outage ? { outage: report.outage } : {}),
         }),
       );
       return 0;

@@ -117,6 +117,8 @@ export const configSchema = z.object({
       .array(z.string())
       .default(['-p', '--output-format', 'json', '--setting-sources', 'project', '--strict-mcp-config']),
     timeoutMs: z.number().int().positive().default(30 * 60_000),
+    /** How long the health probe waits before calling the agent unavailable. */
+    probeTimeoutMs: z.number().int().positive().default(60_000),
     /**
      * Variables the agent needs beyond the sandbox baseline. With isolateHome, ANTHROPIC_API_KEY
      * and CLAUDE_CODE_OAUTH_TOKEN are added automatically; other providers (Bedrock, Vertex) go here.
@@ -131,6 +133,11 @@ export const configSchema = z.object({
   /** Re-run by the orchestrator after the agent finishes. Publication requires all of them green. */
   gates: z.array(commandSchema).min(1, 'at least one gate is required: nothing is published without evidence'),
   push: z.boolean().default(true),
+  /**
+   * How many times a request that ended as "failed" is attempted, counting the first. 1 keeps
+   * the original rule: nothing is retried without `retry <id>`. An outage is not an attempt.
+   */
+  maxAttempts: z.number().int().min(1).max(5).default(1),
   notifier: notifierSchema.default({ type: 'console' }),
 });
 

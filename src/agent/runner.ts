@@ -44,6 +44,16 @@ export interface AgentRunner {
   run(input: AgentRunInput): Promise<AgentRun>;
 }
 
+/** Whether the agent itself can answer at all, apart from any request. */
+export interface AgentHealth {
+  ok: boolean;
+  reason?: string;
+}
+
+export interface AgentProbe {
+  check(): Promise<AgentHealth>;
+}
+
 export interface AgentRunnerSettings {
   command: string;
   args: readonly string[];
@@ -197,6 +207,48 @@ export function createAgentRunner(isolation: Isolation, settings: AgentRunnerSet
         rawOutput: result.stdout,
         rawStderr: result.stderr,
       };
+    },
+  };
+}
+
+export const PROBE_PROMPT = 'Responda apenas com a palavra: ok';
+
+export interface AgentProbeSettings extends AgentRunnerSettings {
+  /** An empty directory of the orchestrator's: the probe never sees a repository. */
+  dir: string;
+  /** The probe's own HOME, when the agent's HOME is isolated. */
+  home?: string | undefined;
+  probeTimeoutMs: number;
+}
+
+/**
+ * A minimal headless session, with the agent's command, environment and network. It tells an
+ * outage (expired login, provider down) from a request the agent could not handle.
+ */
+export function createAgentProbe(isolation: Isolation, settings: AgentProbeSettings): AgentProbe {
+  return {
+    async check() {
+      await mkdir(settings.dir, { recursive: true, mode: 0o700 });
+      if (settings.home) await mkdir(settings.home, { recursive: true, mode: 0o700 });
+      const result = await isolation.exec(settings.command, [...settings.args], {
+        mounts: [
+          { path: settings.dir, writable: true },
+          ...(settings.home ? [{ path: settings.home, writable: true }] : []),
+        ],
+        network: 'agent',
+        cwd: settings.dir,
+        input: PROBE_PROMPT,
+        timeoutMs: settings.probeTimeoutMs,
+        env: sandboxEnv({ remote: settings.remote, passEnv: settings.passEnv ?? [], home: settings.home }),
+        inheritEnv: false,
+        killGroupOnExit: true,
+      });
+      const meta = parseHeadlessOutput(result.stdout);
+      if (!result.timedOut && result.code === 0 && !meta.is_error) return { ok: true };
+      const cause = meta.result ?? lastLine(result.stderr);
+      const detail = cause ? `: ${cause.slice(0, 300)}` : '';
+      if (result.timedOut) return { ok: false, reason: `agent did not answer in ${settings.probeTimeoutMs} ms` };
+      return { ok: false, reason: `agent is unavailable (exit ${result.code})${detail}` };
     },
   };
 }

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { createAgentRunner } from './agent/runner.js';
+import { createAgentProbe, createAgentRunner } from './agent/runner.js';
 import type { ResolvedConfig } from './config.js';
 import { exec } from './exec.js';
 import { runCommands } from './gates.js';
@@ -50,11 +50,19 @@ async function createIsolation(config: ResolvedConfig, host: Isolation): Promise
 export async function createDefaultDeps(config: ResolvedConfig): Promise<PipelineDeps> {
   const host = hostIsolation(exec);
   const isolation = await createIsolation(config, host);
+  const agentSettings = { ...config.agent, passEnv: agentPassEnv(config), remote: config.remote };
+  const probeDir = join(config.workDir, 'probe');
   return {
     config,
     source: new FileRequestSource(config.inboxDir),
     git: createGit(exec, config, isolation),
-    agent: createAgentRunner(isolation, { ...config.agent, passEnv: agentPassEnv(config), remote: config.remote }),
+    agent: createAgentRunner(isolation, agentSettings),
+    probe: createAgentProbe(isolation, {
+      ...agentSettings,
+      dir: probeDir,
+      home: config.isolateHome ? `${probeDir}.home` : undefined,
+      probeTimeoutMs: config.agent.probeTimeoutMs,
+    }),
     // The trusted setup runs on the untouched base, before the agent: on the host, with git transports.
     runSetup: (dir, { trusted, home }) =>
       runCommands(trusted ? host : isolation, config.setup, dir, {

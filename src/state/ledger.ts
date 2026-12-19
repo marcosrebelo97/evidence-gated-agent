@@ -21,6 +21,8 @@ const entrySchema = z.object({
   finishedAt: z.string().optional(),
   reasons: z.array(z.string()).default([]),
   costUsd: z.number().optional(),
+  /** 1 on the first run; grows only when a failed request is attempted again. */
+  attempt: z.number().int().positive().default(1),
 });
 
 export type LedgerEntry = z.infer<typeof entrySchema>;
@@ -74,7 +76,47 @@ export class Ledger {
 
   async start(id: string, branch: string, now: Date): Promise<void> {
     if (this.entries.has(id)) throw new Error(`request ${id} is already in the ledger`);
-    this.entries.set(id, { id, status: 'running', branch, startedAt: now.toISOString(), reasons: [] });
+    this.entries.set(id, { id, status: 'running', branch, startedAt: now.toISOString(), reasons: [], attempt: 1 });
+    await this.persist();
+  }
+
+  /** A new attempt of a request that finished as "failed". Every other outcome is final. */
+  async restart(id: string, branch: string, now: Date): Promise<LedgerEntry> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new Error(`request ${id} is not in the ledger`);
+    if (entry.status !== 'failed') throw new Error(`request ${id} finished as ${entry.status} and cannot be attempted again`);
+    const restarted: LedgerEntry = {
+      id,
+      status: 'running',
+      branch,
+      startedAt: now.toISOString(),
+      reasons: [],
+      attempt: entry.attempt + 1,
+    };
+    this.entries.set(id, restarted);
+    await this.persist();
+    return restarted;
+  }
+
+  /**
+   * Gives a running request back, as if this attempt had never started. Only for an outage of
+   * the infrastructure every request depends on: it says nothing about the request itself.
+   */
+  async release(id: string): Promise<void> {
+    const entry = this.entries.get(id);
+    if (!entry) throw new Error(`request ${id} is not in the ledger`);
+    if (entry.status !== 'running') throw new Error(`request ${id} is not running`);
+    if (entry.attempt > 1) {
+      this.entries.set(id, {
+        ...entry,
+        status: 'failed',
+        attempt: entry.attempt - 1,
+        finishedAt: entry.startedAt,
+        reasons: ['the previous attempt failed; the next one was given back because of an outage'],
+      });
+    } else {
+      this.entries.delete(id);
+    }
     await this.persist();
   }
 

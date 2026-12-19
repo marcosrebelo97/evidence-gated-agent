@@ -17,6 +17,8 @@ export interface RunSummary {
 
 export interface Notifier {
   notify(summary: RunSummary): Promise<void>;
+  /** A notice that is not the outcome of a run: an outage, a recovery. */
+  message(text: string): Promise<void>;
 }
 
 const HEADLINES: Record<Outcome, string> = {
@@ -54,7 +56,11 @@ export class ConsoleNotifier implements Notifier {
   constructor(private readonly write: (text: string) => void = (text) => console.log(text)) {}
 
   async notify(summary: RunSummary): Promise<void> {
-    this.write(`${formatSummary(summary)}\n`);
+    await this.message(formatSummary(summary));
+  }
+
+  async message(text: string): Promise<void> {
+    this.write(`${text}\n`);
   }
 }
 
@@ -66,13 +72,17 @@ export class TelegramNotifier implements Notifier {
   ) {}
 
   async notify(summary: RunSummary): Promise<void> {
+    await this.message(formatSummary(summary));
+  }
+
+  async message(text: string): Promise<void> {
     const response = await this.fetchImpl(`https://api.telegram.org/bot${this.token}/sendMessage`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // Plain text on purpose: agent reports are not escaped for Telegram markup.
       body: JSON.stringify({
         chat_id: this.chatId,
-        text: truncate(formatSummary(summary), TELEGRAM_LIMIT),
+        text: truncate(text, TELEGRAM_LIMIT),
         disable_web_page_preview: true,
       }),
       signal: AbortSignal.timeout(15_000),

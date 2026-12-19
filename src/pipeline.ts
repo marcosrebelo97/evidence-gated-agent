@@ -1,7 +1,7 @@
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { buildPrompt } from './agent/prompt.js';
-import { REPORT_FILE, STATUS_FILE, type AgentRunner } from './agent/runner.js';
+import { REPORT_FILE, STATUS_FILE, type AgentProbe, type AgentRunner } from './agent/runner.js';
 import type { ResolvedConfig } from './config.js';
 import { decide, gatesAreWorthRunning, type Evidence, type GateResult } from './gates.js';
 import type { GitOps } from './git.js';
@@ -16,6 +16,8 @@ export interface PipelineDeps {
   source: RequestSource;
   git: GitOps;
   agent: AgentRunner;
+  /** Asked only when a run ends with nothing to show, to tell an outage from a failed request. */
+  probe: AgentProbe;
   /**
    * `trusted`: the workspace holds only the untouched base (before the agent runs), so the
    * setup may use git transports and the user's HOME, e.g. for private dependencies.
@@ -33,6 +35,8 @@ export function runnerPaths(workDir: string) {
   return {
     ledger: join(workDir, 'ledger.json'),
     lock: join(workDir, 'poll.lock'),
+    /** Present while the agent is unavailable: one alert when it appears, one notice when it goes. */
+    outage: join(workDir, 'outage.json'),
     /** One directory per attempt, so a retry never overwrites the audit trail of the previous one. */
     runDir: (id: string, startedAt: Date) => join(workDir, 'runs', id, startedAt.toISOString().replace(/[:.]/g, '-')),
     workspace: (id: string) => join(workDir, 'workspaces', id),
@@ -40,6 +44,24 @@ export function runnerPaths(workDir: string) {
     /** The isolated HOME that goes with a workspace or verification directory. */
     home: (dir: string) => `${dir}.home`,
   };
+}
+
+/**
+ * The agent could not run at all, for a reason that has nothing to do with the request (an
+ * expired login, the provider down). The request is given back instead of finished.
+ */
+export class OutageError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = 'OutageError';
+  }
+}
+
+/** A notice that must never break the run that sends it. */
+async function announce(deps: PipelineDeps, text: string): Promise<void> {
+  await deps.notifier.message(text).catch((error: Error) => {
+    deps.log(`notice not delivered: ${error.message}`);
+  });
 }
 
 /**
@@ -197,6 +219,13 @@ async function execute(
         ? await verifyCommit(preliminary.commit, request.id, deps)
         : [],
   };
+  // A session that ended outside the contract and left nothing behind is either a request the
+  // agent could not handle or an agent that cannot run at all. Only the probe can tell.
+  if (run.contractViolation && commitsAhead === 0 && preliminary.dirtyFiles.length === 0) {
+    const health = await deps.probe.check();
+    if (!health.ok) throw new OutageError(health.reason ?? run.contractViolation);
+  }
+
   const attention = findForbidden(changed, config.attentionPaths);
   const decision = decide(evidence);
   await writeJson(join(runDir, 'evidence.json'), {
@@ -229,12 +258,20 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
   const paths = runnerPaths(deps.config.workDir);
   const runDir = paths.runDir(request.id, startedAt);
 
-  await ledger.start(request.id, branch, startedAt);
+  const attempt = ledger.has(request.id) ? (await ledger.restart(request.id, branch, startedAt)).attempt : 1;
+  if (attempt === 1) await ledger.start(request.id, branch, startedAt);
 
   let result: Execution;
   try {
     result = await execute(loaded, branch, runDir, deps);
   } catch (error) {
+    if (error instanceof OutageError) {
+      // Nothing of this attempt is worth keeping, and it must not count against the request.
+      await deps.git.dropCandidate(request.id).catch(() => undefined);
+      await discard(paths.workspace(request.id), deps).catch(() => undefined);
+      await ledger.release(request.id);
+      throw error;
+    }
     result = {
       outcome: 'failed',
       reasons: [`orchestrator error: ${(error as Error).message}`],
@@ -256,6 +293,10 @@ export async function processRequest(loaded: LoadedRequest, deps: PipelineDeps, 
     await discard(paths.workspace(request.id), deps).catch((error: Error) => {
       deps.log(`[${request.id}] could not remove workspace: ${error.message}`);
     });
+  }
+
+  if (result.outcome === 'failed' && attempt < deps.config.maxAttempts) {
+    result.reasons.push(`tentativa ${attempt} de ${deps.config.maxAttempts}: nova tentativa no próximo poll`);
   }
 
   const finishedAt = deps.now();
@@ -297,6 +338,20 @@ export interface PollReport {
   invalid: { file: string; error: string }[];
   /** Requests whose bookkeeping itself failed (e.g. disk full). Their ledger entry is recovered next poll. */
   errors: { id: string; error: string }[];
+  /** Why no request is being attended: the agent is unavailable. */
+  outage?: string;
+}
+
+async function knownOutage(file: string): Promise<string | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'));
+    const reason = (parsed as { reason?: unknown }).reason;
+    return typeof reason === 'string' ? reason : 'unknown';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    // An unreadable marker still means an outage was recorded.
+    return 'unknown';
+  }
 }
 
 /** One pass: take the lock, recover interrupted runs, then process new approved requests one at a time. */
@@ -328,15 +383,41 @@ export async function pollOnce(deps: PipelineDeps): Promise<PollReport> {
     report.invalid = scan.invalid;
     for (const invalid of scan.invalid) deps.log(`invalid request file ${invalid.file}: ${invalid.error}`);
 
+    // An outage already reported is checked again before anything is attended: while it lasts,
+    // no request is started and no alert is repeated.
+    const outage = await knownOutage(paths.outage);
+    if (outage !== undefined) {
+      const health = await deps.probe.check();
+      if (!health.ok) {
+        deps.log(`agent still unavailable: ${health.reason ?? outage}`);
+        return { ...report, outage: health.reason ?? outage };
+      }
+      await rm(paths.outage, { force: true });
+      await announce(deps, '✅ O agente voltou a responder. O atendimento das solicitações foi retomado.');
+    }
+
     for (const loaded of scan.approved) {
       const { id } = loaded.request;
-      if (ledger.has(id)) {
+      const entry = ledger.get(id);
+      const retryable = entry?.status === 'failed' && entry.attempt < deps.config.maxAttempts;
+      if (entry && !retryable) {
         report.alreadyHandled.push(id);
         continue;
       }
       try {
         report.processed.push(await processRequest(loaded, deps, ledger));
       } catch (error) {
+        if (error instanceof OutageError) {
+          report.outage = error.message;
+          await mkdir(deps.config.workDir, { recursive: true });
+          await writeFile(paths.outage, `${JSON.stringify({ since: deps.now().toISOString(), reason: error.message })}\n`, 'utf8');
+          deps.log(`[${id}] agent unavailable: ${error.message}`);
+          await announce(
+            deps,
+            `🚨 O agente está indisponível: ${error.message}\nNenhuma solicitação foi consumida. O atendimento volta sozinho quando o agente responder.`,
+          );
+          break;
+        }
         // One request's bookkeeping failure must not stop the others.
         report.errors.push({ id, error: (error as Error).message });
         deps.log(`[${id}] bookkeeping failed: ${(error as Error).message}`);

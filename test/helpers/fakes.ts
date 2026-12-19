@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentRun, AgentRunInput, AgentRunner, AgentStatus } from '../../src/agent/runner.js';
+import type { AgentHealth, AgentProbe, AgentRun, AgentRunInput, AgentRunner, AgentStatus } from '../../src/agent/runner.js';
 import { parseConfig, type ResolvedConfig } from '../../src/config.js';
 import type { GateResult } from '../../src/gates.js';
 import type { GitOps } from '../../src/git.js';
@@ -81,6 +81,8 @@ export class FakeAgent implements AgentRunner {
 
   readonly homes: (string | undefined)[] = [];
   readonly inputs: AgentRunInput[] = [];
+  /** Set to end the session outside the contract (crash, expired login, no STATUS). */
+  violation?: string;
   /** What else the agent does on disk while it runs (e.g. plants a symlink). */
   onRun?: (input: AgentRunInput) => Promise<void>;
 
@@ -88,11 +90,12 @@ export class FakeAgent implements AgentRunner {
     this.inputs.push(input);
     this.prompts.push(input.prompt);
     this.homes.push(input.home);
-    this.git.state = { ...this.git.state, ...this.effect };
+    if (!this.violation) this.git.state = { ...this.git.state, ...this.effect };
     await this.onRun?.(input);
     return {
-      status: this.declared,
-      report: this.report,
+      status: this.violation ? 'failed' : this.declared,
+      ...(this.violation ? { contractViolation: this.violation } : {}),
+      report: this.violation ? '' : this.report,
       exitCode: 0,
       timedOut: false,
       durationMs: 9_000,
@@ -103,9 +106,23 @@ export class FakeAgent implements AgentRunner {
   }
 }
 
+export class FakeProbe implements AgentProbe {
+  health: AgentHealth = { ok: true };
+  calls = 0;
+  async check() {
+    this.calls++;
+    return this.health;
+  }
+}
+
 export class CollectingNotifier implements Notifier {
   readonly sent: RunSummary[] = [];
+  readonly messages: string[] = [];
   fail = false;
+  async message(text: string) {
+    if (this.fail) throw new Error('telegram down');
+    this.messages.push(text);
+  }
   async notify(summary: RunSummary) {
     if (this.fail) throw new Error('telegram down');
     this.sent.push(summary);
@@ -126,6 +143,7 @@ export interface Harness {
   config: ResolvedConfig;
   git: FakeGit;
   agent: FakeAgent;
+  probe: FakeProbe;
   notifier: CollectingNotifier;
   gates: GateResult[];
   setup: GateResult[];
@@ -153,6 +171,7 @@ export async function createHarness(overrides: Record<string, unknown> = {}): Pr
 
   const git = new FakeGit();
   const agent = new FakeAgent(git);
+  const probe = new FakeProbe();
   const notifier = new CollectingNotifier();
   let clock = Date.parse('2026-01-10T12:00:00Z');
 
@@ -161,6 +180,7 @@ export async function createHarness(overrides: Record<string, unknown> = {}): Pr
     config,
     git,
     agent,
+    probe,
     notifier,
     gates: [gate('tests'), gate('typecheck')],
     setup: [],
@@ -178,6 +198,7 @@ export async function createHarness(overrides: Record<string, unknown> = {}): Pr
     source: new FileRequestSource(inboxDir),
     git,
     agent,
+    probe,
     runSetup: async () => harness.setup,
     runGates: async () => {
       harness.gateRuns++;

@@ -246,6 +246,91 @@ describe('pollOnce — blocked and failures', () => {
   });
 });
 
+describe('pollOnce — outage and attempts', () => {
+  const outageFile = () => runnerPaths(h.config.workDir).outage;
+
+  it('gives the request back when the agent cannot run at all, and alerts once', async () => {
+    h.agent.violation = 'agent exited with code 1: OAuth token has expired';
+    h.probe.health = { ok: false, reason: 'agent is unavailable (exit 1): OAuth token has expired' };
+    await h.addRequest(approved('REQ-1'));
+    await h.addRequest(approved('REQ-2'));
+
+    const first = await pollOnce(h.deps);
+    expect(first.outage).toMatch(/OAuth token has expired/);
+    expect(first.processed).toEqual([]);
+    expect(await ledgerEntry('REQ-1')).toBeUndefined();
+    // The second request is not even started: the same outage would take it too.
+    expect(h.agent.prompts).toHaveLength(1);
+    expect(h.notifier.sent).toEqual([]);
+    expect(h.notifier.messages).toHaveLength(1);
+    expect(h.notifier.messages[0]).toMatch(/indisponível/);
+
+    const second = await pollOnce(h.deps);
+    expect(second.outage).toBeDefined();
+    expect(h.agent.prompts).toHaveLength(1);
+    expect(h.notifier.messages).toHaveLength(1);
+  });
+
+  it('resumes by itself, with one notice, when the agent answers again', async () => {
+    h.agent.violation = 'agent exited with code 1';
+    h.probe.health = { ok: false, reason: 'agent is unavailable (exit 1)' };
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+
+    delete h.agent.violation;
+    h.probe.health = { ok: true };
+    const report = await pollOnce(h.deps);
+
+    expect(report.outage).toBeUndefined();
+    expect(report.processed.map((r) => r.outcome)).toEqual(['published']);
+    expect(h.notifier.messages.at(-1)).toMatch(/voltou a responder/);
+    await expect(lstat(outageFile())).rejects.toThrow(/ENOENT/);
+    expect((await ledgerEntry('REQ-1'))?.attempt).toBe(1);
+  });
+
+  it('finishes as failed when the agent answers the probe: the problem is the request', async () => {
+    h.agent.violation = 'agent did not write STATUS';
+    await h.addRequest(approved());
+    const report = await pollOnce(h.deps);
+
+    expect(report.outage).toBeUndefined();
+    expect(report.processed[0]).toMatchObject({ outcome: 'failed', reasons: ['agent did not write STATUS'] });
+    expect(h.probe.calls).toBe(1);
+    expect(h.notifier.messages).toEqual([]);
+  });
+
+  it('does not probe when the agent followed the contract', async () => {
+    h.agent.declared = 'failed';
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    expect(h.probe.calls).toBe(0);
+  });
+
+  it('retries a failed request up to maxAttempts, and no further', async () => {
+    h = await createHarness({ maxAttempts: 2 });
+    h.agent.violation = 'agent timed out after 1800000 ms';
+    await h.addRequest(approved());
+
+    const [first] = (await pollOnce(h.deps)).processed;
+    expect(first?.reasons.at(-1)).toMatch(/tentativa 1 de 2/);
+    const [second] = (await pollOnce(h.deps)).processed;
+    expect(second).toMatchObject({ outcome: 'failed', reasons: ['agent timed out after 1800000 ms'] });
+    expect(await ledgerEntry('REQ-1')).toMatchObject({ status: 'failed', attempt: 2 });
+
+    expect((await pollOnce(h.deps)).alreadyHandled).toEqual(['REQ-1']);
+    expect(h.agent.prompts).toHaveLength(2);
+  });
+
+  it('never retries a rejected or blocked request', async () => {
+    h = await createHarness({ maxAttempts: 3 });
+    h.agent.declared = 'blocked';
+    h.agent.effect = {};
+    await h.addRequest(approved());
+    await pollOnce(h.deps);
+    expect((await pollOnce(h.deps)).alreadyHandled).toEqual(['REQ-1']);
+  });
+});
+
 describe('pollOnce — idempotency and concurrency', () => {
   it('processes each request exactly once', async () => {
     await h.addRequest(approved());

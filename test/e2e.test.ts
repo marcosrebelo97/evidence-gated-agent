@@ -60,7 +60,9 @@ async function setup(scenario: string) {
   };
   const config = parseConfig(rawConfig, fixture.root);
   const notifier = new CollectingNotifier();
-  const deps = { ...(await createDefaultDeps(config)), notifier, log: () => undefined };
+  // The fake agent is not a headless session: a probe of it would always report an outage.
+  const probe = { check: async () => ({ ok: true }) };
+  const deps = { ...(await createDefaultDeps(config)), probe, notifier, log: () => undefined };
   return { fixture, config, rawConfig, notifier, deps };
 }
 

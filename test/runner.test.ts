@@ -3,7 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createAgentRunner, MAX_CONTRACT_BYTES, parseHeadlessOutput, parseStatus } from '../src/agent/runner.js';
+import {
+  createAgentProbe,
+  createAgentRunner,
+  MAX_CONTRACT_BYTES,
+  parseHeadlessOutput,
+  parseStatus,
+  PROBE_PROMPT,
+} from '../src/agent/runner.js';
 import type { Exec, ExecResult } from '../src/exec.js';
 import { hostIsolation, type IsolatedExecOptions, type Isolation } from '../src/isolation.js';
 
@@ -184,5 +191,42 @@ describe('parsers', () => {
     expect(parseStatus('BLOCKED\n')).toBe('blocked');
     expect(parseStatus('implemented maybe')).toBeUndefined();
     expect(parseStatus(undefined)).toBeUndefined();
+  });
+});
+
+describe('createAgentProbe', () => {
+  const settings = (dir: string) => ({
+    command: 'claude',
+    args: ['-p', '--output-format', 'json'],
+    timeoutMs: 1_800_000,
+    probeTimeoutMs: 60_000,
+    remote: 'origin',
+    gitAuthor: { name: 'a', email: 'a@example.invalid' },
+    dir: join(dir, 'probe'),
+    home: join(dir, 'probe.home'),
+  });
+
+  it('answers ok for a session that ends cleanly, in an empty directory and its own HOME', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'probe-'));
+    const exec = fakeExec({}, { stdout: JSON.stringify({ is_error: false, result: 'ok' }) });
+    expect(await createAgentProbe(hostIsolation(exec), settings(dir)).check()).toEqual({ ok: true });
+
+    const [call] = exec.calls as { command: string; options: { cwd: string; input: string; env: Record<string, string>; timeoutMs: number } }[];
+    expect(call?.options.cwd).toBe(join(dir, 'probe'));
+    expect(call?.options.input).toBe(PROBE_PROMPT);
+    expect(call?.options.env.HOME).toBe(join(dir, 'probe.home'));
+    expect(call?.options.timeoutMs).toBe(60_000);
+  });
+
+  it('reports why the agent is unavailable', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'probe-'));
+    const expired = fakeExec({}, { code: 1, stdout: JSON.stringify({ is_error: true, result: 'OAuth token has expired' }) });
+    expect(await createAgentProbe(hostIsolation(expired), settings(dir)).check()).toEqual({
+      ok: false,
+      reason: 'agent is unavailable (exit 1): OAuth token has expired',
+    });
+
+    const silent = fakeExec({}, { code: 143, timedOut: true });
+    expect((await createAgentProbe(hostIsolation(silent), settings(dir)).check()).reason).toMatch(/did not answer in 60000 ms/);
   });
 });
