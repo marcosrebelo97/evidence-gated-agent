@@ -47,7 +47,7 @@ export interface FinishPatch {
 }
 
 /**
- * Records every request ever started, so each one runs exactly once.
+ * Records every request ever started, so each one runs once, or up to maxAttempts when a failure is safe to repeat.
  * Writes are atomic (temp file + rename): a crash never leaves a half-written ledger.
  * Callers must hold the poll lock while mutating it.
  */

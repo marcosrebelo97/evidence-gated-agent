@@ -29,5 +29,8 @@
     { "name": "typecheck", "command": "npx", "args": ["tsc", "--noEmit"] }
   ],
   "push": true,
+  "maxAttempts": 1,
+  "triage": { "enabled": false },
+  "notices": { "started": false, "awaitingApproval": false },
   "notifier": { "type": "console" }
 }

@@ -19,7 +19,9 @@ agente com evidência objetiva — nunca a IA.**
    perguntas ao solicitante, nunca código chutado.
 4. **Idempotência**: ledger + lock de instância única — cada solicitação roda
    uma vez, uma instância por vez. Run interrompido vira `failed`, nunca fica
-   `running` para sempre.
+   `running` para sempre. Só repete sozinho um `failed` marcado `retryable`
+   (nada foi publicado nem interrompido), até `maxAttempts`; uma queda geral,
+   confirmada pela sonda, devolve a solicitação sem consumir tentativa.
 5. **Isolamento e auditoria**: um repositório e um `HOME` descartáveis por solicitação; cada
    tentativa preserva solicitação, anexos, prompt, saída e stderr do agente,
    evidências e relatório em `<workDir>/runs/<id>/<tentativa>/`. O agente só
@@ -60,11 +62,11 @@ Vitest · tsx. Sem framework de agentes: o agente já é o Claude Code.
 - `src/config.ts` / `src/request.ts` — schemas Zod da configuração e da solicitação
 - `src/state/` — ledger (escrita atômica) e lock
 - `src/git.ts` / `src/scope.ts` — repositório do agente, coleta do SHA, evidência, caminhos proibidos
-- `src/agent/` — montagem do prompt a partir do roteiro e execução headless
+- `src/agent/` — montagem do prompt a partir do roteiro, execução headless, sonda de saúde e triagem
 - `src/gates.ts` — gates e a função `decide`; a verificação no commit exato fica em `pipeline.ts`
-- `src/notify.ts` — console e Telegram
-- `src/pipeline.ts` — orquestra um poll; `src/cli.ts` — entrada
-- `playbook/agent-playbook.md` — o roteiro de 11 etapas que o agente segue
+- `src/notify.ts` / `src/outbox.ts` — console e Telegram; fila em disco que reenvia o que o canal não confirmou
+- `src/pipeline.ts` — orquestra um poll (`pollWithAlert` avisa de passada interrompida); `src/cli.ts` — entrada
+- `playbook/agent-playbook.md` — o roteiro de 11 etapas que o agente segue; `playbook/triage-playbook.md` — a triagem
 
 Dependências entram por injeção (`PipelineDeps`), para que o pipeline seja
 testável com fakes e o e2e rode com git real e um agente falso.
@@ -85,6 +87,11 @@ npm run retry <id>   # libera uma solicitação para nova tentativa
 - Commits pequenos, conventional commits em inglês.
 - Mensagens para humanos (relatório, notificação) em pt-BR; código em inglês.
 - Erro de infraestrutura nunca derruba o poll inteiro: vira `failed` daquela
-  solicitação, com o motivo registrado no ledger.
+  solicitação, com o motivo registrado no ledger. A exceção é a queda geral
+  do agente (sonda sem resposta): a solicitação volta para a fila e sai um
+  alerta único.
+- A triagem falha aberta: sem veredito válido, a solicitação segue para o
+  agente. Ela nunca é o que impede uma publicação — isso é só `decide`.
+- Texto de solicitação não aprovada não vai para notificação nenhuma.
 - Antes de mexer em `decide`, `pipeline` ou no roteiro, rode o agente
   `.claude/agents/guardiao-invariantes.md` sobre o diff.

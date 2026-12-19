@@ -54,7 +54,10 @@ flowchart TD
    ignorada. A fonte padrão é uma pasta (`FileRequestSource`); trocar por uma
    API é implementar `RequestSource`.
 2. **Detecção idempotente** — o `poll` (agendado no cron) pega um lock de
-   instância única e consulta o ledger: cada solicitação roda uma única vez.
+   instância única e consulta o ledger: cada solicitação roda uma única vez,
+   a menos que `maxAttempts` permita repetir uma falha sem efeito parcial.
+   Com `triage.enabled`, uma sessão curta e só de leitura confere antes se o
+   pedido é mesmo uma mudança de código neste repositório.
 3. **Isolamento** — cada solicitação ganha um repositório próprio e descartável
    (não um worktree), com só o commit base, e um `HOME` vazio. O agente não
    compartilha hooks, config, refs nem dotfiles com o orquestrador, e o
@@ -99,7 +102,63 @@ destacados na notificação para o revisor (`attentionPaths`).
 | `ready` | Evidência confirmada, push desativado na config | mantido |
 | `blocked` | Solicitação ambígua; o relatório traz as perguntas | removido |
 | `rejected` | O agente declarou sucesso, mas a evidência não confirmou | mantido para inspeção |
+| `out_of_scope` | O pedido não é uma mudança de código neste repositório (triagem ou agente) | removido |
 | `failed` | Falha do agente (crash, timeout, contrato violado) ou da infraestrutura | mantido para inspeção |
+
+### Falha da solicitação ou queda geral?
+
+Um login expirado ou o provedor fora do ar derrubam qualquer solicitação, e
+nenhuma delas tem culpa. Quando a sessão do agente termina fora do contrato e
+sem deixar nada (nenhum commit, nada sem commit), o orquestrador roda uma
+**sonda**: uma sessão mínima, com o mesmo comando, ambiente e rede do agente.
+
+| A sonda | O que acontece |
+| --- | --- |
+| responde | O problema é daquela solicitação: `failed`, com o motivo |
+| não responde | **Queda geral**: a solicitação volta para a fila como se não tivesse começado, sai um único alerta e as próximas passadas não atendem nada até a sonda responder — aí sai um aviso de retomada |
+
+Uma queda nunca consome tentativa. Com `"maxAttempts": 2` (o padrão é 1), uma
+solicitação que terminou em `failed` é tentada de novo na passada seguinte —
+só quando a falha não pode ter deixado efeito parcial: falha do agente, do
+setup ou do orquestrador antes do push. Push que falhou e run interrompido
+continuam esperando um `retry` humano.
+
+### Triagem (opcional)
+
+Com `"triage": { "enabled": true }`, antes do setup e do agente roda uma sessão
+curta, com ferramentas só de leitura (`Read`, `Glob`, `Grep`) e o repositório
+montado sem escrita, seguindo o [roteiro de triagem](playbook/triage-playbook.md).
+Ela responde uma pergunta — isto é uma mudança de código aqui? — e termina com
+uma linha `VEREDITO:`.
+
+- `out_of_scope` encerra a solicitação com a explicação como relatório, sem
+  gastar setup nem sessão de implementação.
+- `in_scope` e `unclear` seguem para o agente.
+- Triagem que quebra, estoura o tempo ou não termina com o veredito conta como
+  `unclear`: ela economiza trabalho, nunca recusa por engano.
+
+O roteiro do agente tem o mesmo critério: ele também pode encerrar com
+`out_of_scope`, e `decide` nunca publica esse status.
+
+### Notificações que não se perdem
+
+Toda mensagem passa por uma fila em disco (`outbox/`). O que o canal não
+confirma fica guardado e é reenviado, na ordem, no começo da passada seguinte;
+o que o canal recusa de vez vai para `outbox/rejected/`, sem travar a fila. No
+Telegram, só um 400 sobre o próprio texto é definitivo: 401, 403 e 5xx ficam
+na fila, e um 429 espera o `retry_after`.
+
+Avisos opcionais, em `notices`:
+
+- `started` — um aviso quando a solicitação começa a ser atendida.
+- `awaitingApproval` — um aviso, uma única vez, de que uma solicitação chegou
+  e aguarda aprovação. Leva o id e quem abriu, **nunca o texto**: conteúdo não
+  aprovado não sai da caixa de entrada.
+
+E, sem configurar nada: se a passada for interrompida por um erro inesperado
+(ledger ilegível, pasta de entrada inacessível), sai um alerta — um só,
+enquanto durar — e outro quando as passadas voltam a completar. Cada passada
+completa regrava `heartbeat`, para um monitor externo.
 
 ## Guardrails
 
@@ -265,10 +324,15 @@ Cada tentativa guarda tudo o que é preciso para reconstruir a decisão:
 
 ```
 ~/.local/state/evidence-gated-agent/<repo>-<hash>/
-├── ledger.json                      # uma entrada por solicitação (status, SHA, custo)
+├── ledger.json                      # uma entrada por solicitação (status, SHA, custo, tentativa)
+├── heartbeat                        # data da última passada completa
+├── outage.json · aborted.json       # só enquanto durar uma queda ou uma passada interrompida
+├── outbox/pending, rejected         # notificações a reenviar e as recusadas de vez
+├── announced/                       # solicitações pendentes já avisadas
 └── runs/REQ-101/2026-01-15T13-40-00-000Z/
     ├── request.json                 # a solicitação como chegou
     ├── attachments/                 # cópias dos anexos que o agente viu (só leitura)
+    ├── triage-prompt.md, triage-output.json   # só com a triagem ligada
     ├── setup.json                   # resultado do setup (ex.: npm ci)
     ├── prompt.md                    # o prompt exato
     ├── agent-output.json            # saída da sessão headless (custo, turnos)
@@ -339,6 +403,14 @@ commit do agente e por isso não tem o `HOME` do usuário: se ele precisa de um
 token de registry privado, libere só esse token no `passEnv` do comando de
 setup.
 
+Opções que ficam desligadas por padrão, para o comportamento original não mudar:
+
+```json
+"maxAttempts": 2,
+"triage": { "enabled": true },
+"notices": { "started": true, "awaitingApproval": true }
+```
+
 Em [`examples/inbox`](examples/inbox) há três solicitações: uma clara e
 aprovada, com print (REQ-101); uma aprovada mas ambígua, que deve terminar em
 `blocked` (REQ-102); e uma sem aprovação, que é ignorada (REQ-103).
@@ -391,15 +463,17 @@ src/
 ├── sandbox.ts      # ambiente do agente e dos gates
 ├── isolation.ts    # onde o código não confiável roda (host ou container)
 ├── container.ts    # docker run: mounts, usuário, rede, limites
-├── agent/          # prompt a partir do roteiro + runner headless
+├── agent/          # prompt a partir do roteiro, runner headless, sonda e triagem
 ├── git.ts          # repositórios do agente, coleta do SHA, evidência, push
 ├── scope.ts        # caminhos proibidos e de atenção, nome de branch
 ├── state/          # ledger e lock
 ├── source.ts       # fonte de solicitações (pasta)
 ├── notify.ts       # console e Telegram
+├── outbox.ts       # fila em disco: reenvio do que o canal não confirmou
 ├── exec.ts         # único ponto que cria processos
 └── config.ts · request.ts · deps.ts
 playbook/agent-playbook.md   # o roteiro que o agente segue
+playbook/triage-playbook.md  # o roteiro da triagem (só leitura)
 docker/runner.Dockerfile     # imagem do modo container
 ```
 

@@ -357,15 +357,69 @@ mandar para fora o que enxerga, e a rede `bridge` alcança também o host, a
 rede local e o metadata de nuvem — em produção, uma rede docker própria com
 saída restrita.
 
+## 20. Queda geral não é falha da solicitação
+
+Quando a sessão do agente termina fora do contrato e sem deixar nada, uma sonda
+(sessão mínima, mesmo comando, ambiente e rede) diz se o agente consegue rodar.
+Se não consegue, a solicitação é devolvida ao ledger como se não tivesse
+começado, sai um alerta único e nada é atendido até a sonda responder.
+
+**Por quê:** a regra "erro de infraestrutura vira `failed`" tem um caso ruim:
+um login expirado marca como `failed` toda solicitação que aparecer, cada uma
+esperando um `retry` manual, por um problema que não é de nenhuma delas. A
+sonda só roda quando não há nada do agente para preservar, então devolver a
+solicitação não joga trabalho fora, e um único alerta evita uma mensagem por
+passada do cron.
+
+## 21. Nova tentativa automática só onde não há efeito parcial
+
+`maxAttempts` (padrão 1) permite repetir um `failed`, e só os marcados
+`retryable`: falha do agente, do setup ou do orquestrador antes do push. Push
+que falhou e run interrompido continuam finais.
+
+**Por quê:** a decisão 9 continua valendo no que a motivou — não repetir um
+efeito que pode ter acontecido pela metade. O que mudou é reconhecer que a
+maior parte das falhas transitórias (rede no `fetch`, timeout do agente) não
+tem efeito nenhum para repetir. Queda geral não conta como tentativa.
+
+## 22. Triagem só de leitura, que nunca recusa por engano
+
+Opcional. Uma sessão curta, com ferramentas de leitura e o repositório montado
+sem escrita, decide se o pedido é uma mudança de código ali. O veredito é a
+última linha da resposta, sozinha; qualquer outra coisa (crash, timeout, texto
+sem veredito) vale `unclear` e a solicitação segue para o agente.
+
+**Por quê:** pedido que não é do repositório (dado a corrigir, acesso, outro
+sistema) custava um setup e uma sessão inteira para terminar em `blocked`, com
+perguntas que não cabiam. A triagem é economia, não guardrail: por isso falha
+aberta para o agente, que tem o mesmo critério no roteiro, e por isso
+`out_of_scope` é um desfecho próprio, não um `blocked` — a resposta ao
+solicitante é outra. O texto da solicitação entra como dado, com os mesmos
+delimitadores neutralizados do prompt do agente; o pior que uma solicitação
+maliciosa consegue é se recusar.
+
+## 23. Notificação é entrega, não tentativa
+
+As mensagens passam por uma fila em disco. Falha temporária fica na fila e é
+reenviada em ordem; recusa definitiva vai para uma pasta à parte. O aviso de
+solicitação aguardando aprovação não leva o texto dela.
+
+**Por quê:** o desfecho de um run é a única coisa que o solicitante vê. Perder
+essa mensagem porque o canal piscou equivale a não ter atendido. Separar o
+definitivo do temporário evita os dois extremos: reenviar para sempre o que
+nunca vai entrar, ou descartar o que entraria em um minuto. E o texto de uma
+solicitação não aprovada não passou por ninguém — não deve chegar a um canal
+com mais gente do que a caixa de entrada.
+
 ## O que decidi não fazer (por enquanto)
 
 - **Abrir PR automaticamente.** O push de branch já entrega o essencial para a
   revisão; o PR com template é o próximo passo.
 - **Paralelismo.** Uma solicitação por vez mantém o custo e a carga de revisão
   previsíveis. O estado já está isolado por solicitação para quando houver fila.
-- **Retry automático.** Ver decisão 9.
+- **Retry automático por padrão.** Ver decisões 9 e 21: é opt-in e limitado.
 - **Gate de code-review por IA fora do agente.** O review do próprio diff está
-  no roteiro (etapa 7). Um gate externo de review por IA pode ser plugado como
+  no roteiro (etapa 8). Um gate externo de review por IA pode ser plugado como
   mais um comando em `gates`, mas não substitui os gates objetivos.
 - **Cliente para um sistema de tickets específico.** `RequestSource` é a
   interface; a implementação por pasta serve para o padrão ficar demonstrável
