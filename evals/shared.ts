@@ -27,8 +27,9 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 /** A new repository holding the fixture in one commit on main. Returns the commit. */
-export async function commitFixture(dir: string, source = FIXTURE): Promise<string> {
+export async function commitFixture(dir: string, source = FIXTURE, overlay?: string): Promise<string> {
   await cp(source, dir, { recursive: true });
+  if (overlay) await cp(overlay, dir, { recursive: true });
   await git(dir, 'init', '--quiet', '--initial-branch', 'main');
   await git(dir, 'add', '--all');
   await git(dir, 'commit', '--quiet', '-m', 'chore: fixture');

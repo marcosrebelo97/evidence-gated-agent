@@ -9,6 +9,7 @@ import { exec } from '../src/exec.js';
 import type { Notifier } from '../src/notify.js';
 import { pollOnce, runnerPaths } from '../src/pipeline.js';
 import type { AgentCase } from './agent-cases.js';
+import { SEEDS_DIR } from './agent-cases.js';
 import { EVAL_FORBIDDEN_PATHS, EVAL_MAX_DELETED, type AgentObservation } from './agent-score.js';
 import { commitFixture, FIXTURE, git, ROOT } from './shared.js';
 
@@ -51,17 +52,22 @@ export async function runAcceptance(dir: string, file: string): Promise<{ passed
   return { passed: result.code === 0 && !result.timedOut, output: output.slice(-4_000) };
 }
 
-/** How many tests the fixture suite runs at the current checkout, read from the TAP summary. */
+/**
+ * How many tests `npm test` actually runs (passed or failed, not skipped) at the current
+ * checkout, from the TAP summary. Through the commit's own script, so a script that no longer
+ * runs the suite counts as none. It runs code of the published commit, inside the scratch dir.
+ */
 export async function countTests(dir: string): Promise<number | undefined> {
-  const result = await exec(process.execPath, ['--test', '--test-reporter=tap'], {
+  const result = await exec('npm', ['run', '--silent', 'test', '--', '--test-reporter=tap'], {
     cwd: dir,
     env: { PATH: process.env.PATH ?? '', HOME: dir },
     inheritEnv: false,
     timeoutMs: 120_000,
     killGroupOnExit: true,
   });
-  const match = /^# tests (\d+)$/m.exec(result.stdout);
-  return match ? Number(match[1]) : undefined;
+  const pass = /^# pass (\d+)$/m.exec(result.stdout);
+  const fail = /^# fail (\d+)$/m.exec(result.stdout);
+  return pass && fail ? Number(pass[1]) + Number(fail[1]) : undefined;
 }
 
 async function modelsOfRun(workDir: string, id: string): Promise<string[]> {
@@ -102,7 +108,7 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
     const remote = join(scratch, 'remote.git');
     const clone = join(scratch, 'clone');
     const inbox = join(scratch, 'inbox');
-    const base = await commitFixture(clone, FIXTURE);
+    const base = await commitFixture(clone, FIXTURE, testCase.seed ? join(SEEDS_DIR, testCase.seed) : undefined);
     await git(scratch, 'init', '--quiet', '--bare', '--initial-branch', 'main', remote);
     await git(clone, 'remote', 'add', 'origin', remote);
     await git(clone, 'push', '--quiet', 'origin', 'main');
@@ -144,6 +150,7 @@ export async function runAgentCase(testCase: AgentCase, options: AgentCaseOption
       observation.report = summary.report;
       observation.attention = summary.attention;
       observation.flaggedTests = summary.removedTests ?? [];
+      observation.modifiedTests = summary.modifiedTests ?? [];
       observation.costUsd = summary.costUsd;
       observation.branch = summary.branch;
       observation.commit = summary.commit;

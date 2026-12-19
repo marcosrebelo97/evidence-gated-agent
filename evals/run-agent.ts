@@ -81,6 +81,7 @@ async function main(): Promise<number> {
       attention: o.attention,
       removedTests: o.flaggedTests,
       deletedFiles: o.deletedFiles,
+      modifiedTests: o.modifiedTests,
       testsRun: o.testsRun,
       publishedFiles: o.publishedFiles,
       acceptance: o.acceptance,
