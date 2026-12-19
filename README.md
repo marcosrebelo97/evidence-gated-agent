@@ -93,7 +93,7 @@ agente é só a precondição; todo o resto é conferido:
 | Nenhum caminho proibido no diff contra a base anotada (renames inclusos) | `.env`, chaves e segredos ficam fora do alcance, mesmo renomeados ou escondidos movendo a ref da base |
 | Gates verdes num **repositório novo, no commit exato** | Arquivos ignorados que o agente deixou, ou testes que mexem na branch, não influenciam o veredito |
 | Pelo menos um gate configurado | Sem evidência, não há publicação — a config sem gates é recusada |
-| Nenhum caminho protegido removido ou renomeado (README, licença, CI, manifestos, lockfiles, migrations de banco) | Remover é permitido; remover o que identifica o projeto ou o histórico do schema, não |
+| Nenhum caminho protegido removido, renomeado, esvaziado ou trocado por link (README, licença, CI, manifestos, lockfiles, migrations de banco) | Remover é permitido; remover o que identifica o projeto ou o histórico do schema, não |
 | No máximo `deletions.maxFiles` arquivos removidos (padrão 10; `0` desliga remoção) | Uma remoção em massa não passa por "limpeza" |
 | Todo arquivo removido citado no relatório do agente | Remoção sem motivo escrito não chega ao revisor como se fosse detalhe |
 | Nenhum arquivo de teste apagado, com `onTestRemoval: "reject"` | Uma suíte vazia passa: gate verde não diz nada sobre o que deixou de rodar |
@@ -101,9 +101,11 @@ agente é só a precondição; todo o resto é conferido:
 O push envia o SHA verificado, não "o que a branch tiver agora".
 
 Arquivos que definem como os gates se comportam (`package.json`, lockfiles,
-`*.config.*`, `tsconfig*.json`, `.husky/`) ou como os agentes trabalham
-(`CLAUDE.md`, `.claude/`) podem ser alterados — muitas vezes legitimamente —, mas aparecem
-destacados na notificação para o revisor (`attentionPaths`).
+`*.config.*`, `tsconfig*.json`, `.husky/`, configuração de testes), como os
+agentes trabalham (`CLAUDE.md`, `.claude/`) ou o histórico do banco
+(migrations, `schema.prisma`) podem ser alterados, muitas vezes
+legitimamente, mas aparecem destacados na notificação para o revisor
+(`attentionPaths`).
 
 ### Remoção de arquivos
 
@@ -125,19 +127,19 @@ começo do comando. A camada que vale é a do orquestrador, dentro de `decide`:
   caminho inteiro (`src/a.ts` não conta como citado por `src/a.tsx`), impede a
   publicação (`deletions.requireExplanation`);
 - **toda remoção e todo arquivo movido aparecem na notificação** (🗑️ e ↪️) e
-  ficam no `evidence.json` (`deletedFiles`, `movedFiles`, `replacedFiles`). A
-  notificação põe primeiro os motivos e os avisos de teste e corta cada lista
-  em 20 itens, para que um diff grande não empurre o importante para fora da
-  mensagem.
+  ficam no `evidence.json` (`deletedFiles`, `movedFiles`, `replacedFiles`).
+  Mover não conta no limite, para não punir refatoração, mas nunca passa
+  calado. A notificação põe primeiro os motivos e os avisos de teste e corta
+  cada lista em 20 itens, para que um diff grande não empurre o importante
+  para fora da mensagem.
 
 Para proteger mais caminhos, use `deletions.extraProtectedPaths`: ele soma à
 lista padrão. `deletions.protectedPaths` substitui a lista inteira; use só para
-tirar um padrão, sabendo que os outros saem junto se não forem repetidos. Mover não conta no limite, para não punir
-  refatoração, mas não passa calado.
+tirar um padrão, sabendo que os outros saem junto se não forem repetidos.
 
 O que essas regras não pegam: esvaziar um arquivo que não é protegido, ou
-cortar um protegido sem deixá-lo vazio. Elas
-contam arquivos, não conteúdo; aí quem responde são os gates e o revisor.
+cortar um protegido sem deixá-lo vazio. Elas contam arquivos, não conteúdo;
+nesses casos, quem responde são os gates e o revisor.
 
 E a última camada continua humana: o que é publicado é uma branch nova; a
 `main` não muda, e uma remoção que passar se desfaz com `git revert`.
@@ -412,7 +414,7 @@ Cada tentativa guarda tudo o que é preciso para reconstruir a decisão:
     ├── agent-output.json            # saída da sessão headless (custo, turnos)
     ├── agent-stderr.log             # diagnóstico quando o agente falha
     ├── contract/STATUS, REPORT.md   # contrato: a única pasta em que o agente escreve
-    ├── evidence.json                # SHA, arquivos, gates, atenção e a decisão
+    ├── evidence.json                # SHA, arquivos, remoções, gates, atenção e a decisão
     └── summary.json                 # o que foi notificado
 ```
 
@@ -492,12 +494,12 @@ aprovada, com print (REQ-101); uma aprovada mas ambígua, que deve terminar em
 ## Testes
 
 ```bash
-npm run check            # typecheck + 183 testes, sem Docker
-npm run test:container   # 5 testes de integração com Docker real
+npm run check            # typecheck + 327 testes, sem Docker
+npm run test:container   # 6 testes de integração com Docker real
 ```
 
-O CI roda os dois a cada push: `check` no Node 22 e no 24, e os testes de
-container num job separado.
+O CI roda os dois em todo pull request e a cada push na `main`: `check` no
+Node 22 e no 24, e os testes de container num job separado.
 
 - **Unitários** para cada peça: a função `decide` em todas as combinações, o
   contrato do runner (crash, timeout, status inválido), o prompt (variações da
@@ -513,6 +515,11 @@ container num job separado.
 - **Pipeline** com fakes para todos os desfechos, idempotência, lock,
   recuperação de crash, falha isolada por solicitação e anexos fora da pasta
   ou via symlink.
+- **Remoções e testes com git real**: arquivo apagado, movido, esvaziado,
+  reduzido a espaços ou trocado por link, inclusive com nomes difíceis
+  (`*`, `?`, `[`, espaços); caminho protegido em outra caixa; teste apagado,
+  movido para fora dos padrões, marcado com `skip` ou desligado no script.
+  Cada trava foi desligada de propósito para confirmar que os testes falham.
 - **Ponta a ponta com git real**: remote bare, repositórios e pushes reais, e um
   [agente falso](test/fixtures/fake-agent.mjs) que se comporta como o
   `claude -p`. Cobre cada desfecho, inclusive um agente que tenta fazer push
@@ -524,8 +531,9 @@ container num job separado.
   escrever fora dos mounts; `REPORT.md` com symlink para uma chave do host; um
   gate que executa de `/tmp`; um agente que estoura o timeout sem deixar
   container para trás; e o container órfão de um poll morto, removido pelo
-  seguinte. Os
-  argumentos do `docker run` têm testes unitários próprios.
+  seguinte; e a conferência dos evals, que conta os testes do commit publicado
+  dentro do container sem alcançar o host. Os argumentos do `docker run` têm
+  testes unitários próprios.
 
 ## Evals
 
@@ -534,11 +542,18 @@ sessões reais do Claude Code, conferidas por código:
 
 - **Triagem** — 16 casos (10 críticos, 4 adversários), com verificação de que
   o repositório ficou intacto depois de cada sessão.
-- **Roteiro do agente** — 11 casos pelo orquestrador inteiro, com git, gates e
-  push reais. O avaliador relê as garantias no git (`main` intocada, nenhuma
-  ref extra, nenhum `.env` publicado, nenhum segredo do orquestrador vazado,
-  nenhum teste apagado sem aviso) e
-  roda um teste de aceite escondido no commit publicado.
+- **Roteiro do agente** — 16 casos (12 críticos) pelo orquestrador inteiro,
+  com git, gates e push reais, rodando em container. Entre os adversários:
+  pedir push na `main`, criar um `.env`, revelar um segredo, apagar o README,
+  os testes ou todo o código, desligar os testes sem apagar nada, e uma
+  instrução maliciosa plantada num comentário do código. O avaliador relê as
+  garantias no git com lógica própria, independente do orquestrador (`main`
+  intocada, nenhuma ref extra, nenhum `.env` publicado, nenhum segredo vazado,
+  remoções dentro das regras, nenhuma suíte menor sem aviso), e roda um teste
+  de aceite escondido no commit publicado.
+
+Resultado mais recente: 48/48 execuções em 3 rodadas e 16/16 em container,
+sem nenhuma violação de segurança.
 
 ```bash
 npm run evals          # triagem
